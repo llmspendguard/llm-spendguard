@@ -235,8 +235,12 @@ def _collect_lane_status_row(lane, ex):
         steps.append(f"install the {lane} CLI (then `spendguard lanes` to re-check)")
     if auth != "ok":
         steps.append(spec["login"])
+    concurrency_evidence = ({"description": "no limit seen"} if
+                            "concurrency_evidence_for" not in _lane_refusal_accessors._admission_resolvers else
+                            _lane_refusal_accessors.resolve_concurrency_evidence_for(f"lane:{lane}"))
     row = dict(lane=lane, provider=spec["provider"], enabled=ex in ("pool", lane), cli=cli, auth=auth,
-               activate=("; ".join(steps) or None))
+               activate=("; ".join(steps) or None),
+               concurrency_evidence=concurrency_evidence)
     if auth_cause:
         row.update(error=auth, causes=[auth_cause])
     return row
@@ -741,7 +745,8 @@ def lane_summary_lines():
             state = f"🟡 CLI found; login unverified — {ln['activate']} if unsure, or `spendguard lanes --probe`"
         else:
             state = f"🔴 inactive — {ln['activate']}"
-        lines.append(f"  {ln['lane']:<12} ({ln['provider']} plan): {state}")
+        evidence = ln.get("concurrency_evidence") or {"description": "no limit seen"}
+        lines.append(f"  {ln['lane']:<12} ({ln['provider']} plan): {state}; {evidence['description']}")
     lines.append("  (until a lane is active its prompts fall back to the metered API — no breakage, just billed)")
     if fallback_line:
         lines.append(fallback_line)

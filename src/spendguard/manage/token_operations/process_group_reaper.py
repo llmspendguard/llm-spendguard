@@ -7,15 +7,15 @@ import signal
 import subprocess
 import sys
 import time
+import threading
 
 from .lane_orphan_provenance import LANE_OWNER_MARKER_ENV, record_owned_lane_group
+from .dispatch import machine_guard_for_lane_program, release_lane_program_memory_when_exited
 PROCESS_GROUP_LIVENESS_PROBE_SIGNAL = 0
 PROCESS_GROUP_FORCE_KILL_SIGNAL = getattr(signal, "SIGKILL", signal.SIGTERM)
 LANE_GROUP_TERMINATE_GRACE_S = 1.0
 LANE_GROUP_FORCE_GRACE_S = 1.0
 LANE_GROUP_POLL_INTERVAL_S = 0.05
-
-
 def process_group_has_only_zombies(process_group_id):
     """Prove that no live member remains, tolerating processes disappearing during the scan."""
     found_zombie = False
@@ -81,16 +81,30 @@ def spawn_recorded_lane_process(command, *, lane, workdir=None, owning_journal=N
     child_env = dict(kwargs.pop("env", None) or os.environ)
     child_env[LANE_OWNER_MARKER_ENV] = json.dumps({"pid": os.getpid(),
         "create_time": psutil.Process(os.getpid()).create_time(), "psutil_version": psutil.__version__})
-    if admit_spawn is None:
-        child = subprocess.Popen(command, env=child_env, **kwargs)
-    else:
-        child = admit_spawn(subprocess.Popen, command, env=child_env, **kwargs)
+    guard = machine_guard_for_lane_program()
+    if not guard.reserve_machine_memory(float("inf")):
+        from .dispatch import DispatchTimeout
+        raise DispatchTimeout("machine memory admission unavailable for plan program")
+    try:
+        if admit_spawn is None:
+            child = subprocess.Popen(command, env=child_env, **kwargs)
+        else:
+            child = admit_spawn(subprocess.Popen, command, env=child_env, **kwargs)
+    except BaseException:
+        guard.free_machine_memory()
+        raise
     try:
         record_owned_lane_group(child, lane, workdir, owning_journal=owning_journal)
     except BaseException:
         child.kill()
         child.wait()
+        guard.free_machine_memory()
         raise
+    reservation = guard.take_machine_memory_reservation(child)
+    watcher = threading.Thread(target=release_lane_program_memory_when_exited,
+                     args=(child, guard, reservation), daemon=True)
+    guard.track_machine_memory_watcher(watcher)
+    watcher.start()
     return child
 
 

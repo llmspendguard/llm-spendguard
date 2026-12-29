@@ -14,9 +14,9 @@ spendguard.require()
 from spendguard import config, dispatch, lane_catalog, lanes
 
 CAPACITY_TEST_CODEX_SLOTS = 20
-CAPACITY_TEST_OTHER_SLOTS = dispatch.DEFAULT_LANE_CONCURRENCY
+CAPACITY_TEST_OTHER_SLOTS = 4
 CAPACITY_TEST_LANES = ("codex", "capacity-test-a", "capacity-test-b")
-CAPACITY_TEST_SUM = CAPACITY_TEST_CODEX_SLOTS + CAPACITY_TEST_OTHER_SLOTS * (len(CAPACITY_TEST_LANES) - 1)
+CAPACITY_TEST_SUM = CAPACITY_TEST_OTHER_SLOTS * len(CAPACITY_TEST_LANES)
 CAPACITY_TEST_POOL = "capacity-proof"
 CAPACITY_TEST_OVERRIDE = dispatch.DEFAULT_ADMIT - 1
 
@@ -26,8 +26,9 @@ def capacity_fixture_config(section, key, default=None):
 
 
 with ExitStack() as capacity_stack:
-    capacity_stack.enter_context(patch.dict(os.environ, {k: v for k, v in os.environ.items()
-        if not k.startswith(dispatch._ENV_PREFIX)}, clear=True))
+    capacity_stack.enter_context(patch.dict(os.environ, {**{k: v for k, v in os.environ.items()
+        if not k.startswith(dispatch._ENV_PREFIX)},
+        "SPENDGUARD_DISPATCH_LANE_CONCURRENCY": str(CAPACITY_TEST_OTHER_SLOTS)}, clear=True))
     capacity_stack.enter_context(patch.object(config, "_cfg_get", side_effect=capacity_fixture_config))
     capacity_stack.enter_context(patch.object(lane_catalog, "lanes", return_value=CAPACITY_TEST_LANES))
     capacity_stack.enter_context(patch.object(dispatch, "effective_codex_concurrency", return_value=CAPACITY_TEST_CODEX_SLOTS))

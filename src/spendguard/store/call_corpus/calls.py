@@ -762,7 +762,7 @@ def record_call(provider, model, kind, cost, in_tok=0, out_tok=0, latency=None,
       outcome        — the shared vendor_call KIND (ok|overloaded|transport_error|deadline_exceeded|payload_rejected|
                        refused|truncated|empty|schema_violation|unfunded|preflight_unmet). One vocabulary, no drift.
       http_status    — provider HTTP status (429/529 vs 400/413), extracted structurally, never from prose.
-      provider_error — the provider's real error BODY (capped), the reason that does not live in str(e).
+      provider_error — the provider's complete error body, the reason that does not live in str(e).
       retry_after    — seconds the provider asked us to wait (its Retry-After) — so pacing can be proven to honor it.
       attempts       — how many tries produced THIS row (1 = first).
       disposition    — served | served_after_retry | failed_over | failed (exhausted). What a reliability report counts.
@@ -870,8 +870,7 @@ def record_call(provider, model, kind, cost, in_tok=0, out_tok=0, latency=None,
                  (1.0 if _truncation_quality else None),
                  (outcome or None),
                  (int(http_status) if str(http_status or "").strip().isdigit() else None),
-                 (provider_error if outcome == "lane_failure" else provider_error[:1000]
-                  if isinstance(provider_error, str) else None),
+                 (provider_error if isinstance(provider_error, str) else None),
                  (float(retry_after) if isinstance(retry_after, (int, float)) else None),
                  (int(attempts) if isinstance(attempts, int) else None),
                  (disposition or None), (disposition_reason or None), (retry_of or None), (fell_from or None),

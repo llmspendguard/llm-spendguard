@@ -1,4 +1,4 @@
-"""Offline guards for the canonical warm default and conservative Codex execution cap."""
+"""Offline guards for independent warm helper sizing and explicit call caps."""
 
 from _pytest_fixture_bridge import align_test_startup_home
 
@@ -35,24 +35,23 @@ class SchedulerPhaseTwoCeilingsGuard(unittest.TestCase):
                     "codex_daemon_pool_size": SCHEDULER_OVERRIDE_WARM_SIZE}}):
                 self.assertEqual(config.codex_daemon_pool_settings()["size"], SCHEDULER_OVERRIDE_WARM_SIZE)
 
-    def test_scheduler_every_execution_consumer_honors_tightest_dimension(self):
+    def test_scheduler_warm_helpers_and_user_call_limits_stay_independent(self):
         from spendguard import adapters
         for warm_size, global_cap, lane_cap in SCHEDULER_CEILING_CONFIGURATIONS:
-            expected = min(warm_size, global_cap, lane_cap)
             settings = {"advisor": {"codex_daemon_pool_size": warm_size}, "dispatch": {
                 "global_concurrency": global_cap, "lane_concurrency_codex": lane_cap}}
             with self.subTest(settings=settings), patch.dict(os.environ, {}, clear=True), \
                     patch.object(config_store, "_cfg", return_value=settings), \
                     patch.object(adapters, "_lane_for", return_value=(SCHEDULER_CODEX_LANE, None)):
-                self.assertEqual(dispatch.effective_codex_concurrency(), expected)
+                self.assertEqual(dispatch.effective_codex_concurrency(), warm_size)
                 governor = type(dispatch._GOV)()
-                self.assertEqual(governor._key_and_limit(SCHEDULER_CODEX_VENDOR, None)[1], expected)
-                self.assertEqual(governor._bucket(SCHEDULER_CODEX_VENDOR, None).limit, expected)
+                self.assertEqual(governor._key_and_limit(SCHEDULER_CODEX_VENDOR, None)[1], lane_cap)
+                self.assertEqual(governor._bucket(SCHEDULER_CODEX_VENDOR, None).limit, lane_cap)
                 with patch.object(dispatch, "_GOV", governor):
-                    self.assertEqual(dispatch.lane_free(SCHEDULER_CODEX_LANE), expected)
+                    self.assertEqual(dispatch.lane_free(SCHEDULER_CODEX_LANE), lane_cap)
                 pool = codex_daemon._CodexDaemonPool(SimpleNamespace)
-                self.assertEqual(pool._size, expected)
-                self.assertEqual(pool._slots.limit, expected)
+                self.assertEqual(pool._size, warm_size)
+                self.assertIsNone(pool._slots.limit)
                 # The aggregate backstop still protects all lanes together at its configured bound.
                 self.assertEqual(governor._global_sem()._initial_value, global_cap)
 

@@ -254,7 +254,7 @@ def planned_round_robin_lane_calls(call_count, lane_names, lane_capacities=None)
     names = list(lane_names)
     if not names:
         return {}
-    capacities = [max(1, int((lane_capacities or {}).get(name, 1))) for name in names]
+    capacities = [max(1, int((lane_capacities or {}).get(name) or 1)) for name in names]
     total_capacity = sum(capacities)
     shares = [divmod(int(call_count) * capacity, total_capacity) for capacity in capacities]
     extra = int(call_count) - sum(share for share, _ in shares)

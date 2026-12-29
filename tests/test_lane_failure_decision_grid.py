@@ -416,7 +416,6 @@ def observe_lane_failure_cell(*, marked=False, pinned=False, refuse_billed=False
             (dispatch_control, "_LEARNED", SimpleNamespace(
                 for_vendor=lambda vendor: learned_limits.get(vendor, {}), learn=fixture_learned_limit,
                 _path=dispatch_control._LearnedLimits()._path)),
-            (dispatch_control, "_GROW_AT", {}), (dispatch_control, "_RATCHET_AT", {}),
             (dispatch_control._GOV, "_conn_wake", lambda vendor: None),
             (adapters, "_generation_config_defaults",
              lambda: {"temperature": LANE_GRID_TEMPERATURE} if generation_knobs else {}),

@@ -630,8 +630,7 @@ class _CodexDaemonPool:
         self._worker_homes = {}
         for index, worker in enumerate(self._workers):
             self._configure_pool_worker(index, worker, settings["isolate_homes"])
-        self._slots = _Bucket(_POOL_SLOT_KEY, self._size, rpm=0,
-                              max_waiters=config.codex_daemon_admission_settings()["max_waiters"])
+        self._slots = _Bucket(_POOL_SLOT_KEY, None, rpm=0)
         self._pool_lock = threading.Condition()
         self._idle_workers = list(self._workers)
         self._pool_stopping = threading.Event()
@@ -697,10 +696,10 @@ class _CodexDaemonPool:
                     "retirements_by_reason": dict(self._pool_retirement_reasons)}
 
     def pool_log_capacity_limit(self):
-        """Explain a binding capacity limit when the owner starts."""
+        """Explain the warm helper count when the owner starts."""
         self._ensure_codex_pool_after_fork()
-        print(f"[spendguard] codex pool configured {self._configured_size}, "
-              f"effective {self._size}: limited by {self._binding_setting}={self._binding_value}", file=sys.stderr)
+        print(f"[spendguard] codex warm helpers configured {self._configured_size}, "
+              f"effective {self._size}: from {self._binding_setting}={self._binding_value}", file=sys.stderr)
 
     def _configure_pool_worker(self, index, worker, isolate_homes):
         worker._keep_warm = True
@@ -953,6 +952,13 @@ class _CodexDaemonPool:
                     failure["error"] = "codex admission deadline expired"
                 return failure
             with self._pool_lock:
+                if not any(id(candidate) not in attempted_workers for candidate in self._idle_workers):
+                    worker = self._pool_worker_factory()
+                    self._configure_pool_worker(len(self._workers), worker,
+                                                config.codex_daemon_pool_settings()["isolate_homes"])
+                    self._workers.append(worker)
+                    self._idle_workers.append(worker)
+                    self._size = len(self._workers)
                 available = self._pool_lock.wait_for(
                     lambda: (any(id(candidate) not in attempted_workers for candidate in self._idle_workers)
                              or len(self._pool_degraded) == self._size),

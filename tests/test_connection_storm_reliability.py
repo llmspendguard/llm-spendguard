@@ -209,8 +209,7 @@ def _run_explicitly_collected_storm_matrix():
     run_ledger_write(lambda: None)
     gc.collect()
     cold_start_ledger_connections = config.ledger_connection_count()
-    print(f"== connection-storm reliability: {RUNS} cold-start runs (governor cold-start vendor floor="
-          f"{dispatch.DEFAULT_VENDOR_CONCURRENCY_FLOOR}) ==")
+    print(f"== connection-storm reliability: {RUNS} cold-start runs (vendor concurrency learned from refusals) ==")
     for i in range(RUNS):
         # Each cold start owns a new executor. SQLite statement cycles can keep
         # expired workers' ledger handles alive until collection; reclaim them

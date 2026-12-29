@@ -34,13 +34,16 @@ GROK_DISABLED_BUILTIN_TOOLS = ""
 
 
 class _GrokLeaderSocketPool:
-    """Bounded reusable socket identities; Grok keeps each socket's leader warm between calls."""
+    """Reusable socket identities that grow when every warm leader is busy."""
 
     def __init__(self, capacity):
         self.capacity = capacity
         self._directory = pathlib.Path(tempfile.mkdtemp(prefix=GROK_LEADER_DIRECTORY_PREFIX))
-        self._available = queue.Queue(maxsize=capacity)
-        self._socket_paths = tuple(
+        # The queue holds idle identities only; its size never limits active calls.
+        self._available = queue.SimpleQueue()
+        # A new identity needs a unique index even when several calls arrive together.
+        self._lock = threading.Lock()
+        self._socket_paths = list(
             self._directory / GROK_LEADER_SOCKET_FILENAME_TEMPLATE.format(index=index)
             for index in range(capacity)
         )
@@ -48,7 +51,16 @@ class _GrokLeaderSocketPool:
             self._available.put(socket_path)
 
     def acquire_grok_leader_socket(self):
-        return self._available.get()
+        # Reusing a warm identity avoids a new leader when one is already idle.
+        try:
+            return self._available.get_nowait()
+        except queue.Empty:
+            with self._lock:
+                # Keep overflow identities for the same shutdown cleanup as the warm set.
+                socket_path = self._directory / GROK_LEADER_SOCKET_FILENAME_TEMPLATE.format(
+                    index=len(self._socket_paths))
+                self._socket_paths.append(socket_path)
+                return socket_path
 
     def release_grok_leader_socket(self, socket_path):
         self._available.put(socket_path)
@@ -56,7 +68,7 @@ class _GrokLeaderSocketPool:
     def reap(self, deadline=None):
         executable = _bin()
         if executable:
-            for socket_path in self._socket_paths:
+            for socket_path in tuple(self._socket_paths):
                 kill_timeout = TIMEOUT_S
                 if deadline is not None:
                     from spendguard.store.configuration import remaining_package_exit_grace
@@ -105,7 +117,7 @@ if hasattr(os, "register_at_fork"):
 
 
 def _warm_grok_leader_pool():
-    """Create the process-wide pool once, sized from the shared lane-concurrency config; None after the exit stop."""
+    """Create the process-wide warm helper pool; None after the exit stop."""
     global _grok_leader_pool, _grok_leader_pool_stopped
     if _grok_leader_pool is None or _grok_leader_pool_stopped:
         with _grok_leader_pool_lock:
@@ -113,7 +125,7 @@ def _warm_grok_leader_pool():
                 return None
             if _grok_leader_pool is None:
                 from ... import config
-                pool = _GrokLeaderSocketPool(config.grok_lane_concurrency())
+                pool = _GrokLeaderSocketPool(config.grok_warm_leader_pool_size())
                 from spendguard.store.configuration import (
                     EXIT_PHASE_LEDGER_WORKERS, register_configured_package_exit_stop,
                 )

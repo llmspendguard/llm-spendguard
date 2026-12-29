@@ -124,8 +124,9 @@ def fan_hedging_enabled(hedge_ms, arms):
 
 
 def fan_lane_capacities(arms, dispatch):
-    """Read each selected lane's configured dispatch capacity."""
-    return {lane: dispatch._configured_lane_capacity(lane) for lane, _ in arms}
+    """Read each selected lane's explicit or observed dispatch capacity."""
+    return {lane: dispatch._lane_window_current(f"lane:{lane}", dispatch._configured_lane_capacity(lane))
+            for lane, _ in arms}
 
 
 _FAN_ADMISSION_REFUSED = object()

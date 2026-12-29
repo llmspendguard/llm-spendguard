@@ -48,7 +48,7 @@ def test_zai_executor_http_failure_matrix():
         error = urllib.error.HTTPError(None, status, "failed", headers,
                                        io.BytesIO(LONG_ERROR.encode()))
         with patch.object(zai_exec, "_key", return_value=os.urandom(16).hex()), patch.object(
-                zai_exec, "_ZAI_MAX_429_RETRIES", 0), patch.object(
+                zai_exec, "_ZAI_MAX_REFUSAL_RETRIES", 0), patch.object(
                 execution_accessors, "admit_prepared_provider_call", side_effect=error):
             result = zai_exec.run_prompt(LARGE_PROMPT if expected == "payload_too_large" else "prompt", max_tokens=16)
         assert LONG_ERROR in result["error"]
@@ -104,12 +104,12 @@ def test_executor_failures_record_confirmed_auth_and_deadline():
                                                   include_call_records=True)
             rows = [row for row in observed["call_records"] if row.get("outcome") == "lane_failure"]
             assert rows
-            expected = "deadline_expired" if timeout else "auth"
+            expected = "deadline_expired" if timeout else ("not_allowed" if executor == "zai" else "auth")
             assert rows[0]["disposition_reason"] == expected, (executor, timeout, rows[0]["disposition_reason"])
             evidence = json.loads(rows[0]["provider_error"])
             assert LONG_ERROR in evidence["result"]["error"]
             assert evidence["elapsed_s"] >= 0 and evidence["budget_s"] > 0
-            if not timeout:
+            if not timeout and executor == "codex":
                 assert evidence["result"]["auth_status"]["authed"] is False
                 assert evidence["result"]["auth_confirmed"] is True
 

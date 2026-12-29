@@ -12,7 +12,6 @@ from unittest.mock import patch
 
 os.environ.setdefault("SPENDGUARD_TEST_ISOLATED", "1")
 os.environ.setdefault("SPENDGUARD_NO_AUTOINSTALL", "1")
-os.environ["SPENDGUARD_HOME"] = tempfile.mkdtemp(prefix="consumer-audit-home-")
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
 
 from _script_checks import record_script_check  # noqa: E402
@@ -64,7 +63,7 @@ with patch("spendguard.platform.host_scheduler_boundary.require_host_installatio
         patch("spendguard.generate.execution.adapters.call", return_value={"text": '{"uses_llm":"unsure","evidence":[],"confidence":0}'}), \
         tempfile.TemporaryDirectory(prefix="consumer-audit-proof-") as temporary:
     fixture_root = Path(temporary)
-    config.HOME = fixture_root / "spendguard-state"
+    config.HOME = Path(os.environ["SPENDGUARD_HOME"])
     config.KEYS_ENV = config.HOME / "keys.env"
     structurally_valid_venv = fixture_root / ".environment"
     structurally_valid_venv.mkdir()
