@@ -2327,16 +2327,17 @@ def _call_once(model, prompt, max_tokens=None, system=None, reasoning=None, sche
                     "lane rate-limit retry requires admission and time within the caller deadline")
                 refusal.reason, refusal.lane, refusal.retry_after = "miss:rate_limited", lane_name, delay
                 raise refusal
-            if deadline is not None and time.monotonic() + delay >= deadline:
-                refuse()
+            if deadline is not None and time.monotonic() + delay > deadline:
+                return False
             if not _lane_dispatch.holding():
                 sleep(delay)
-                return
+                return True
             suspended = _lane_dispatch.suspend_current_admission()
             sleep(delay)
             remaining = deadline - time.monotonic() if deadline is not None else None
             if not _lane_dispatch.reacquire_suspended_admission(suspended, remaining):
                 refuse()
+            return True
         def _retry_lane_rejection(result, delay, deadline):
             from ... import dispatch as _lane_dispatch
             if not _lane_dispatch.holding():
@@ -2344,15 +2345,32 @@ def _call_once(model, prompt, max_tokens=None, system=None, reasoning=None, sche
                     "lane rate-limit retry requires dispatch admission")
                 refusal.reason, refusal.lane, refusal.retry_after = "miss:rate_limited", lane_name, delay
                 raise refusal
-            _wait_lane_recovery(delay, deadline)
+            return _wait_lane_recovery(delay, deadline)
         _carrying_refusal = refuse_uncarriable_lane_prompt(lane_name, prompt, _lane_sys, model=_lane_model)
         if _carrying_refusal:                          # refused here, on the named vendor: never moved, nothing started
             return {**base, **_record_lane_attempt_failure(_carrying_refusal, 0.0, 0, _lane_sys),
                     "executor": lane_name, "lane_recovery": _recovery.events}
-        s = lane_recovery.retry_free_lane(_call_lane, _recovery, deadline=_lane_deadline,
+        from . import vendor_call as _lane_successor_vendor
+        _queue_budget_s = lane_recovery.recovery_setting(
+            "queue_deadline_s", lane_recovery.QUEUE_HOLD_DEADLINE_DEFAULT_S)
+        _paid_permitted = allow_metered_fallback and not no_metered_fallback
+        _metered_budget_s = 0.0
+        if _paid_permitted and timeout_s is None:
+            _metered_budget_s, _metered_basis = _lane_successor_vendor.time_budget(
+                prov, raw, sig=_lane_successor_vendor.class_sig(raw, intent),
+                default_s=_lane_successor_vendor.DEADLINE_FLOOR_S,
+                in_chars=len(prompt or "") + len(system or ""), include_lane_floor=False)
+            if (_metered_budget_s >= _lane_timeout
+                    and _metered_basis in ("caller", "reasoning-floor")):
+                # This route's configured maximum consumes the whole call deadline; the
+                # remaining caller deadline itself must bound any eventual paid attempt.
+                _metered_budget_s = 0.0
+        # The caller's explicit timeout bounds the paid call directly. A queue row has its own
+        # storage deadline, so its optional polling interval is not reserved from retry time.
+        _retry_deadline = _lane_deadline - _metered_budget_s
+        s = lane_recovery.retry_free_lane(_call_lane, _recovery, deadline=_retry_deadline,
                                           retry_rejection=_retry_lane_rejection,
                                           invoke_rejected_retry=_call_lane, wait_for_retry=_wait_lane_recovery)
-        from . import vendor_call as _lane_successor_vendor
         if _successor_defer and _lane_successor_vendor.is_model_not_found_result(s):
             _, _available_successor_notice = _lane_successor_vendor.resolve_unserved_model(
                 prov, raw, reason="model_not_found", target_lane=lane_name)
@@ -2562,9 +2580,8 @@ def _call_once(model, prompt, max_tokens=None, system=None, reasoning=None, sche
         # This is an inline availability hold, not another full lane-work attempt.  Its own configured
         # deadline keeps the calling path bounded independently of vendor_call.time_budget(), whose lane
         # floor is intentionally large enough for cold-started subscription work.
-        _hold_deadline_s = lane_recovery.recovery_setting(
-            "queue_deadline_s", lane_recovery.QUEUE_HOLD_DEADLINE_DEFAULT_S)
-        _hold_deadline_s = min(_hold_deadline_s, max(0.0, _lane_deadline - time.monotonic()))
+        _hold_deadline_s = min(_queue_budget_s, max(0.0, _lane_deadline - time.monotonic()
+                                                     - _metered_budget_s))
         _hold_deadline_basis = "lane_recovery.queue_deadline_s"
         _held = lane_queue.hold_free_recovery(
             _hold_intent, prompt, _poll_free_recovery,
@@ -2606,7 +2623,8 @@ def _call_once(model, prompt, max_tokens=None, system=None, reasoning=None, sche
                 for index, (key, error) in enumerate(_recovery_errors.items())
             )
         _raise_no_metered_fallback_refusal(lane_name, f"miss:{_lane_reason}", model,
-                                           allow_metered_fallback and not no_metered_fallback,
+                                           _paid_permitted and 0 < _lane_deadline - time.monotonic()
+                                           and _lane_deadline - time.monotonic() >= _metered_budget_s,
                                            intent=intent,
                                            attempt_recorded=True, retry_after=_ra,
                                            lane_error=_decision_lane_error,

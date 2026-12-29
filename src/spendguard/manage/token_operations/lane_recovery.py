@@ -211,8 +211,9 @@ def _await_provider_allowance_reset(result, proof, deadline, wait_for_retry):
     proof.recovery_event("allowance_reset_wait", backoff_s=delay)
     if wait_for_retry is None:
         time.sleep(delay)
-    else:
-        wait_for_retry(delay, deadline)
+    elif wait_for_retry(delay, deadline) is False:
+        proof.retry_limit = proof.attempts
+        return None
     return {**result, "retry_after_s": 0.0}
 
 
@@ -226,6 +227,19 @@ def _lane_retry_delay_for_result(result, attempt, waited_for_reset, safe_rejecti
              recovery_setting("backoff_multiplier", 2.0) ** (attempt - 1))
     retry_after = result.get("retry_after_s")
     return max(delay, retry_after) if isinstance(retry_after, (int, float)) else delay
+
+
+def _wait_or_decline_lane_retry(result, delay, deadline, safe_rejection, retry_rejection, wait_for_retry):
+    """Complete a retry wait, or return false when its caller can use a successor."""
+    if (not (safe_rejection and retry_rejection is not None)
+            and deadline is not None and time.monotonic() + delay >= deadline):
+        return False
+    if safe_rejection and retry_rejection is not None:
+        return retry_rejection(result, delay, deadline) is not False
+    if wait_for_retry is None:
+        time.sleep(delay)
+        return True
+    return wait_for_retry(delay, deadline) is not False
 
 
 def retry_free_lane(invoke, proof, deadline=None, retry_rejection=None, invoke_rejected_retry=None,
@@ -253,23 +267,17 @@ def retry_free_lane(invoke, proof, deadline=None, retry_rejection=None, invoke_r
                 waited_for_reset = True
             safe_rejection = lane_rate_limit_rejection_is_retryable(result)
             delay = _lane_retry_delay_for_result(result, attempt, waited_for_reset, safe_rejection)
+            wait_started = time.monotonic()
+            if not _wait_or_decline_lane_retry(result, delay, deadline, safe_rejection,
+                                               retry_rejection, wait_for_retry):
+                proof.retry_limit = proof.attempts
+                break
+            proof.recovery_event("retry", backoff_s=delay)
             if safe_rejection and retry_rejection is not None:
-                proof.recovery_event("retry", backoff_s=delay)
-                wait_started = time.monotonic()
-                retry_rejection(result, delay, deadline)
                 proof.recovery_event("rate_limit_wait", reason=classify_lane_failure(result),
                                      requested_s=delay, waited_s=time.monotonic() - wait_started,
                                      admission="suspended_then_reacquired")
                 retry_result = result
-            else:
-                if deadline is not None and time.monotonic() + delay >= deadline:
-                    proof.retry_limit = proof.attempts
-                    break
-                proof.recovery_event("retry", backoff_s=delay)
-                if wait_for_retry is None:
-                    time.sleep(delay)
-                else:
-                    wait_for_retry(delay, deadline)
         result = invoke_rejected_retry(retry_result) if retry_result is not None and invoke_rejected_retry else invoke()
         proof.attempts += 1
         proof.classification = lane_failure_shape(result)

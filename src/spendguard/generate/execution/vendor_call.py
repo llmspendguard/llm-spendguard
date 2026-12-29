@@ -1310,7 +1310,7 @@ def _measured_deadline_bounds(vendor):
     return float(execution_accessors.LANE_MIN_TIMEOUT_S), config.lane_deadline_ceiling_s(lane[0])
 
 
-def time_budget(vendor, model, sig=None, default_s=None, in_chars=None):
+def time_budget(vendor, model, sig=None, default_s=None, in_chars=None, include_lane_floor=True):
     """(seconds, basis) — how long this (vendor, model[, class]) is ALLOWED to take, sized from measurement.
 
     THE EXACT TWIN OF output_cap(). A deadline is a termination bound for TIME, and every lesson from the token
@@ -1332,7 +1332,8 @@ def time_budget(vendor, model, sig=None, default_s=None, in_chars=None):
     # for this vendor, floor the deadline at the lane minimum (mirrors adapters' lane subprocess/HTTP floor); the
     # lane is $0, so the extra wait costs latency, not money, and a hung lane is still bounded by the declared
     # lane deadline ceiling (config.lane_deadline_ceiling_s), not the executor's TIMEOUT_S default.
-    lane_floor, ceiling = _measured_deadline_bounds(vendor)
+    lane_floor, ceiling = (_measured_deadline_bounds(vendor) if include_lane_floor
+                           else (0.0, DEADLINE_CEIL_S))
     for scope, kwargs in (("class", {"sig": sig, "model": model}), ("model", {"model": model})):
         if scope == "class" and not sig:
             continue

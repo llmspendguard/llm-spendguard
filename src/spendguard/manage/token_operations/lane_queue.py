@@ -1717,7 +1717,8 @@ def hold_free_recovery(intent, task, invoke, *, deadline_s, poll_s, deadline_at=
                         if wait_for_poll is None:
                             time.sleep(min(delay, remaining))
                         else:
-                            wait_for_poll(min(delay, remaining), end, time.sleep)
+                            if wait_for_poll(min(delay, remaining), end, time.sleep) is False:
+                                break
             finally:
                 _execution_accessors.bulk_fan_admission_context.reset(token)
         succeeded = bool(result.get("text") and not result.get("error"))
