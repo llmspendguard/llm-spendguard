@@ -23,6 +23,7 @@ from .lane_fan_coordination import (FanAdmissionClock, _fan_runtime_dependencies
 
 
 BulkResilienceRefused = bulk_resilience.BulkResilienceRefused
+LEGACY_PAID_FAN_WIDTH = 24
 
 
 def resolve_delegate_served_model(vendor, model, lane):
@@ -905,9 +906,102 @@ def _observed_bulk_chunk_capacity(chunk, tasks, arms, dispatch, execution_access
     return min((capacity for capacity in candidates if capacity is not None), default=len(chunk))
 
 
+def measured_bulk_thread_bound(task_count):
+    """Bound fan threads by current free descriptors and memory for thread stacks."""
+    import resource
+    import threading
+    import psutil
+
+    process = psutil.Process()
+    soft_files, _ = resource.getrlimit(resource.RLIMIT_NOFILE)
+    free_files = (task_count if soft_files == resource.RLIM_INFINITY
+                  else max(1, soft_files - process.num_fds()))
+    stack_bytes = threading.stack_size() or resource.getrlimit(resource.RLIMIT_STACK)[0]
+    if stack_bytes == resource.RLIM_INFINITY or stack_bytes <= 0:
+        stack_bytes = max(1, process.memory_info().rss // max(1, process.num_threads()))
+    free_memory_threads = max(1, psutil.virtual_memory().available // stack_bytes)
+    return max(1, min(task_count, free_files, free_memory_threads))
+
+
+def bulk_plan_fan_width(arms, dispatch, resource_bound, unknown_probe):
+    """Sum live plan windows with growth and availability probes per usable plan."""
+    capacities = fan_lane_capacities(arms, dispatch)
+    known = [capacity for capacity in capacities.values() if capacity is not None]
+    unknown = len(capacities) - len(known)
+    width = sum(known) + len(known) + len(capacities) + unknown * unknown_probe
+    return max(1, min(resource_bound, width)), (
+        f"live plan admission: {len(known)} learned, {unknown} probing; "
+        f"resource bound {resource_bound} free-memory/open-file threads")
+
+
+def queue_plan_drain_width(pending_by_intent, dispatch, unknown_probes):
+    """Use live admission windows and measured resources for the next queue lease."""
+    resource_bound = measured_bulk_thread_bound(max(1, sum(pending_by_intent.values())))
+    widths = [bulk_plan_fan_width(
+        _bulk_arms(intent) or [], dispatch, resource_bound,
+        unknown_probes.get(intent, 1))[0] for intent in pending_by_intent]
+    return max(widths, default=1)
+
+
+def limit_bulk_paid_provider_send(semaphore, reserve_budget, release_budget, provider_request, *args, **kwargs):
+    """Hold an inherited paid slot until a prepared request, including a stream, ends."""
+    import time
+    from contextlib import contextmanager
+
+    release_plan_place = _execution_accessors.bulk_paid_plan_release_context.get()
+    if release_plan_place is not None:
+        release_plan_place()
+    ticket = reserve_budget()
+    admission = _execution_accessors.bulk_fan_admission_context.get()
+    remaining = (max(0.0, admission[2].admission_deadline - time.monotonic())
+                 if admission is not None and len(admission) > 2 else None)
+    acquired = (semaphore.acquire(timeout=remaining) if remaining is not None else semaphore.acquire()) if semaphore else True
+    if not acquired:
+        release_budget(ticket)
+        from spendguard.manage.admission import SpendGateRefused
+
+        refusal = SpendGateRefused("paid fan admission deadline expired before provider dispatch")
+        refusal.reason = "dispatch_saturated"
+        raise refusal
+    def dispatch_paid_provider_request(*request_args, **request_kwargs):
+        if ticket is not None:
+            ticket["sent"] = True
+        return provider_request(*request_args, **request_kwargs)
+    def finish_bulk_paid_provider_ticket():
+        if ticket is not None and ticket.get("provider_finished") is not None:
+            ticket["provider_finished"](ticket)
+    token = _execution_accessors.bulk_paid_send_wrapper_context.set(None)
+    try:
+        result = _execution_accessors.admit_prepared_provider_call(
+            dispatch_paid_provider_request, *args, paid_provider_request=True, **kwargs)
+    except BaseException:
+        release_budget(ticket)
+        finish_bulk_paid_provider_ticket()
+        if semaphore:
+            semaphore.release()
+        raise
+    finally:
+        _execution_accessors.bulk_paid_send_wrapper_context.reset(token)
+    if hasattr(result, "__enter__") and hasattr(result, "__exit__"):
+        @contextmanager
+        def retain_bulk_paid_stream_slot():
+            try:
+                with result as stream:
+                    yield stream
+            finally:
+                finish_bulk_paid_provider_ticket()
+                if semaphore:
+                    semaphore.release()
+        return retain_bulk_paid_stream_slot()
+    finish_bulk_paid_provider_ticket()
+    if semaphore:
+        semaphore.release()
+    return result
+
+
 def bulk_delegate(tasks, intent, system=None, reasoning=None, max_workers=None,
                   deadline_s=BULK_DELEGATE_DEFAULT_DEADLINE_S,
-                  checkpoint=None, chunk_size=100, refuse_billed=False, stats=None, force=False, tier=None,
+                  checkpoint=None, chunk_size=None, refuse_billed=False, stats=None, force=False, tier=None,
                   schema=None, expect_ids=None, gate_sig=None, lanes=None, images_for=None, vision_model=None,
                   model_for=None, prompt_for=None, task_key=None, return_keyed=False,
                   on_miss=None, batch_submit=None, batch_model=None, batch_cap=None,
@@ -1094,12 +1188,12 @@ def bulk_delegate(tasks, intent, system=None, reasoning=None, max_workers=None,
         return out
     if not tasks:
         return _finalize([])
-    # RESILIENCE GATE (the durable half of chunk-never-single-shot). A large run submitted as ONE shot with no
-    # checkpoint (a crash or a transient no-progress pass loses everything) or not actually chunked (chunk_size >=
-    # the unit count, so one bad unit / a momentary full-lane pass can wedge the whole batch) is REFUSED before any
-    # lane is touched — the mistake that killed a 54k-unit single-shot on pass 1 is made un-submittable, not merely
-    # discouraged. force=True (or bulk.resilience_min_units=0) overrides. The queue drainer is unaffected: it feeds
-    # small leased batches, well under the threshold.
+    _resource_thread_bound = measured_bulk_thread_bound(len(tasks))
+    if chunk_size is None:
+        chunk_size = len(tasks)
+    # Each settled task is checkpointed independently. The explicit chunk_size still bounds a caller's
+    # work window, but the crash-loss unit for a checkpointed lane fan is one settled task.
+    # The resilience gate tests the checkpoint, even for one rolling work window.
     bulk_resilience.require_resilient(len(tasks), chunked=chunk_size < len(tasks),
                                       checkpointed=bool(checkpoint), force=force, where="lane",
                                       chunk_size=chunk_size,
@@ -1355,7 +1449,18 @@ def bulk_delegate(tasks, intent, system=None, reasoning=None, max_workers=None,
                 _bulk_notify(f"checkpoint write FAILED ({type(e).__name__}: {str(e)[:80]}) to {checkpoint} — results "
                              f"still returned, but a RESUME will re-run from the last good line. Fix the path/disk.")
 
-    n = int(max_workers or dispatch._limit("global_concurrency", 24))
+    _saved_fan_width = dispatch._limit("global_concurrency", None)
+    _requested_fan_width = max_workers if max_workers is not None else _saved_fan_width
+    _width_source = ("caller max_workers" if max_workers is not None else
+                     "saved dispatch.global_concurrency" if _saved_fan_width is not None else
+                     "live plan admission")
+    if _requested_fan_width is not None and int(_requested_fan_width) <= 0:
+        raise ValueError("bulk max_workers/global_concurrency must be positive")
+    _paid_default_width = (not refuse_billed and _requested_fan_width is None)
+    _paid_send_semaphore = (_settlement_threading.BoundedSemaphore(LEGACY_PAID_FAN_WIDTH)
+                            if _paid_default_width else None)
+    if _paid_default_width and (_vision or _pinned):
+        _width_source = "inherited paid-route ceiling for pinned API calls"
     # TAIL-HEDGING (opt-in, default OFF): if a task's PRIMARY lane hasn't returned a SERVED row within this many ms,
     # fire a DUPLICATE on the most-free OTHER lane and take whichever yields text first. Dynamic dispatch (above)
     # fixes the per-LANE tail (a slow lane no longer head-of-line-blocks); hedging fixes the per-CALL tail (one
@@ -1591,6 +1696,16 @@ def bulk_delegate(tasks, intent, system=None, reasoning=None, max_workers=None,
             dispatch.release(prov, use_name, sla_class=sla_class)
             return i, {"text": None, "lane": lane, "use_name": use_name, "model": model, "billed": False,
                        "reason": "dispatch_saturated", "error": f"queue admission wait exhausted {_fan_clock.admission_bound:.3f}s bound"}
+        plan_place_released = False
+
+        def release_lane_plan_place():
+            nonlocal plan_place_released
+            if not plan_place_released:
+                dispatch.release(prov, use_name, sla_class=sla_class)
+                plan_place_released = True
+
+        _plan_release_token = _execution_accessors.bulk_paid_plan_release_context.set(
+            release_lane_plan_place if _budget is not None else None)
         def _record_leg_admission():
             admitted = _fan_clock.record_fan_admission(i, _lane_deadline_s)
             if admitted and _leg_admission is not None:
@@ -1642,6 +1757,9 @@ def bulk_delegate(tasks, intent, system=None, reasoning=None, max_workers=None,
             if isinstance(e, SpendGateRefused) and getattr(e, "reason", None) == "dispatch_saturated":
                 return i, {"text": None, "lane": lane, "use_name": use_name, "model": model, "billed": False,
                            "reason": "dispatch_saturated", "error": str(e)}
+            if isinstance(e, SpendGateRefused) and getattr(e, "reason", None) == "estimate_unavailable":
+                return i, {"text": None, "lane": lane, "use_name": use_name, "model": model, "billed": False,
+                           "reason": "estimate_unavailable", "error": str(e)}
             if no_fallback and isinstance(e, MeteredCallRefused):
                 lane_refusal_record = _lane_gate_accessors.resolve_lane_refusal_record
                 refusal, _ = lane_refusal_record(e, intent=intent, count=len(tasks), threshold=None,
@@ -1659,7 +1777,8 @@ def bulk_delegate(tasks, intent, system=None, reasoning=None, max_workers=None,
         finally:
             _execution_accessors.measured_deadline_context.reset(_measured_token)
             _execution_accessors.bulk_fan_admission_context.reset(_admission_token)
-            dispatch.release(prov, use_name, sla_class=sla_class)
+            _execution_accessors.bulk_paid_plan_release_context.reset(_plan_release_token)
+            release_lane_plan_place()
         r = r if isinstance(r, dict) else {}
         # lane / use_name / model must all describe the SAME (actual) dispatch record. The result r carries the
         # provider + model + executor that ACTUALLY served — substitution and API fallback route through call(),
@@ -1758,23 +1877,204 @@ def bulk_delegate(tasks, intent, system=None, reasoning=None, max_workers=None,
                     futures=_cf, clock=_time, admission_bound=_fan_clock.admission_remaining(),
                     admitted_at=_fan_clock.admitted_at, task_deadlines=_fan_clock.task_deadlines(i))
 
-    # GUARDRAIL D — budget_usd is a REAL RUNNING CAP, not an upfront estimate-gate: accumulate the ACTUAL cost of each
-    # settled result and STOP SUBMITTING once the cap is committed, so a mis-estimated fan (the gpt-5.5 15x overspend)
-    # can't spend to N. Never cancels an in-flight call (a completed request still bills — the doctrine). The unissued
-    # remainder is returned as a NAMED budget_exhausted row (honest short, never a silent stop). Overshoot is bounded
-    # by one chunk, so a tight cap wants a small chunk_size.
-    _budget = float(budget_usd) if budget_usd else None
+    # The cap follows paid sends: settled cost plus estimates of sends whose actual bill is unknown.
+    _budget = float(budget_usd) if budget_usd is not None else None
     _spent = 0.0
-    _stopped_at = None
+    _budget_condition = _settlement_threading.Condition()
+    _budget_pending = {}
+    _budget_waiters = {}
+    _budget_final_refusal = False
+    _budget_paid_seen = bool(_vision or _pinned)
+    _budget_task_estimates = {}
+    _budget_pre_reserved = {}
+    _budget_uncertain = 0.0
+    _budget_settled_costs = []
+    _budget_intent_history = None
+    _budget_output_tokens = None
+    _budget_output_lock = _settlement_threading.Lock()
+
+    def _historical_bulk_paid_cost_bound():
+        nonlocal _budget_intent_history
+        import sqlite3
+        if _budget_intent_history is not None:
+            return _budget_intent_history
+        from pathlib import Path
+        from contextlib import closing
+        from spendguard.store.configuration import db_path, open_ledger_connection
+        _budget_intent_history = 0.0
+        path = Path(db_path())
+        if path.exists():
+            try:
+                with closing(open_ledger_connection(path.resolve().as_uri() + "?mode=ro", uri=True, tune=False)) as db:
+                    row = db.execute("SELECT MAX(cost) FROM calls WHERE intent=? AND cost>0", (intent,)).fetchone()
+                    _budget_intent_history = float(row[0] or 0.0)
+            except (OSError, ValueError, TypeError, sqlite3.Error):
+                pass
+        return _budget_intent_history
+
+    def _paid_task_estimate(index):
+        nonlocal _budget_output_tokens
+        if index not in _budget_task_estimates:
+            estimate = None
+            from ... import pricing, provider_tokens
+            with _budget_output_lock:
+                if _budget_output_tokens is None:
+                    _budget_output_tokens, _ = resolve_bulk_output_token_estimate(intent)
+                output_tokens = _budget_output_tokens
+            prompt = prompt_for(tasks[index]) if callable(prompt_for) else tasks[index]
+            text = ((str(system) + "\n") if system else "") + str(prompt or "")
+            if _vision or _pinned:
+                model = (model_for(tasks[index]) if callable(model_for) else None) or vision_model
+                if model:
+                    provider = _execution_accessors.resolve_provider_for(model)
+                    raw = model.split(":", 1)[-1]
+                    successor, _ = resolve_delegate_served_model(provider, raw, None)
+                    model = f"{provider}:{successor}"
+                    input_tokens = None
+                    image_token_estimate = 0
+                    try:
+                        input_tokens = provider_tokens.count_text(text, provider=provider, model=model)
+                        if _vision:
+                            images = _checkpoint_images.get(index)
+                            if images is None:
+                                supplied = list(images_for(tasks[index]) if callable(images_for) else (images_for or []))
+                                images = [_execution_accessors.resolve__load_image(image) for image in supplied]
+                                _checkpoint_images[index] = images
+                            image_token_estimate = _execution_accessors.resolve__image_input_tokens(
+                                images, provider, model, missing_dimensions_fallback=True)
+                            input_tokens += image_token_estimate
+                        estimate = pricing.realtime_cost(model, input_tokens, output_tokens, provider=provider)
+                    except (OSError, ImportError, KeyError, TypeError, ValueError):
+                        estimate = None
+                    if estimate is None:
+                        observed = max(_budget_settled_costs, default=0.0)
+                        estimate = observed or _historical_bulk_paid_cost_bound()
+                        if not estimate:
+                            try:
+                                card, _ = pricing.price_or_estimated_bound(model, provider)
+                                if input_tokens is None:
+                                    input_tokens = provider_tokens.count_text(text, provider=provider, model=model)
+                                estimate = pricing.price_card_token_cost(
+                                    card, input_tokens, output_tokens, 0, False, model=model)
+                            except (OSError, ImportError, KeyError, TypeError, ValueError):
+                                estimate = None
+            else:
+                try:
+                    estimate, _, _ = _bulk_most_expensive_arm_estimate(
+                        [prompt], arms, str(system or ""), output_tokens)
+                except (ImportError, KeyError, TypeError, ValueError):
+                    pass
+                if estimate is None:
+                    estimate = max(_budget_settled_costs, default=0.0) or _historical_bulk_paid_cost_bound()
+                    if not estimate:
+                        alternatives = []
+                        for lane, use_name in arms:
+                            provider = _reference_data_accessors.resolve_lane_provider(lane)
+                            model = f"{provider}:{use_name}"
+                            try:
+                                card, _ = pricing.price_or_estimated_bound(model, provider)
+                                input_tokens = provider_tokens.count_text(text, provider=provider, model=model)
+                                alternatives.append(pricing.price_card_token_cost(
+                                    card, input_tokens, output_tokens, 0, False, model=model))
+                            except (ImportError, KeyError, TypeError, ValueError):
+                                continue
+                        estimate = max(alternatives, default=None)
+            if estimate is None or estimate < 0:
+                from spendguard.manage.admission import SpendGateRefused
+                refusal = SpendGateRefused("bulk paid request has no catalog, job, or intent cost estimate")
+                refusal.reason = "estimate_unavailable"
+                raise refusal
+            _budget_task_estimates[index] = estimate
+        return _budget_task_estimates[index]
+
+    def _budget_committed():
+        return _spent + _budget_uncertain + sum(
+            ticket["estimate"] for tickets in _budget_pending.values() for ticket in tickets)
+
+    def _budget_has_settling_ticket():
+        return any(ticket["active"] or owner not in _budget_waiters
+                   for owner, tickets in _budget_pending.items() for ticket in tickets)
+
+    def _budget_refusal_message(used, estimate):
+        return f"bulk budget cap ${_budget}, used ${used}, estimate ${estimate} does not fit"
+
+    def _budget_refused_row(used, estimate):
+        return {"text": None, "lane": None, "use_name": None, "model": None,
+                "billed": False, "cost": 0.0, "reason": "budget_exhausted",
+                "error": _budget_refusal_message(used, estimate)}
+
+    def _mark_bulk_budget_provider_finished(ticket):
+        with _budget_condition:
+            ticket["active"] = False
+            _budget_condition.notify_all()
+
+    def _reserve_paid_request(*, pre_reserve=False):
+        nonlocal _budget_paid_seen, _budget_final_refusal
+        if _budget is None:
+            return None
+        from spendguard.manage.admission import SpendGateRefused
+        index = _execution_accessors.bulk_budget_task_index_context.get()
+        if not pre_reserve:
+            with _budget_condition:
+                ticket = _budget_pre_reserved.pop(index, None)
+                if ticket is not None:
+                    return ticket
+        estimate = _paid_task_estimate(index)
+        with _budget_condition:
+            _budget_paid_seen = True
+            _budget_waiters[index] = _budget_waiters.get(index, 0) + 1
+            try:
+                while True:
+                    used = _budget_committed()
+                    if used + estimate <= _budget:
+                        ticket = {"estimate": estimate, "sent": False, "active": True,
+                                  "provider_finished": _mark_bulk_budget_provider_finished}
+                        _budget_pending.setdefault(index, []).append(ticket)
+                        if pre_reserve:
+                            _budget_pre_reserved[index] = ticket
+                        return ticket
+                    # Waiting can change the answer only if another task or an in-flight request can settle.
+                    can_settle = _budget_has_settling_ticket()
+                    if not can_settle:
+                        _budget_final_refusal = True
+                    clock = _task_fan_clocks.get(index)
+                    remaining = clock.admission_remaining() if clock is not None else 0.0
+                    if not can_settle or remaining <= 0:
+                        refusal = SpendGateRefused(_budget_refusal_message(used, estimate))
+                        refusal.reason = "budget_exhausted"
+                        raise refusal
+                    _budget_condition.wait(timeout=remaining)
+            finally:
+                _budget_waiters[index] -= 1
+                if not _budget_waiters[index]:
+                    del _budget_waiters[index]
+
+    def _release_unsent_paid_request(ticket):
+        if ticket is None or ticket["sent"]:
+            return
+        index = _execution_accessors.bulk_budget_task_index_context.get()
+        with _budget_condition:
+            tickets = _budget_pending.get(index, [])
+            if ticket in tickets:
+                tickets.remove(ticket)
+                if not tickets:
+                    _budget_pending.pop(index, None)
+                _budget_condition.notify_all()
+
+    def _abandon_paid_task(index):
+        nonlocal _budget_uncertain
+        with _budget_condition:
+            tickets = _budget_pending.pop(index, [])
+            _budget_pre_reserved.pop(index, None)
+            _budget_uncertain += sum(ticket["estimate"] for ticket in tickets if ticket["sent"])
+            _budget_condition.notify_all()
+
     _task_fan_clocks = {}
-    # CHUNKED: bound how many futures are in flight at once, and make each chunk's results durable before the next.
+    # A caller's explicit chunk_size bounds each work window. Each task settles and checkpoints independently.
     for c0 in range(0, len(todo), max(1, int(chunk_size))):
-        if _budget is not None and _spent >= _budget:    # cap committed → issue no more (in-flight already ran)
-            _stopped_at = c0
-            break
         chunk = todo[c0:c0 + max(1, int(chunk_size))]
         with _gate.resolve_governed_bulk()():                              # fan already governed (D)
-            _fan_worker_count = max(1, n)
+            _fan_worker_count = min(_resource_thread_bound, len(chunk))
             _chunk_deadline_s = deadline_s
             if not (_vision or _pinned) and deadline_s == BULK_DELEGATE_DEFAULT_DEADLINE_S:
                 _chunk_deadline_s = max(_bulk_task_lane_deadline(tasks[i], ln, model)
@@ -1784,32 +2084,55 @@ def bulk_delegate(tasks, intent, system=None, reasoning=None, max_workers=None,
             # Serial: arms × acquire-and-call; hedged: launch delays + one acquire-and-call.
             _launch_delay_s = max(0.0, _hedge_ms / 1000.0) * (len(arms) - 1) if _hedged_plan else 0
             _plan_deadline_s = _chunk_deadline_s * _attempt_count + _launch_delay_s / BULK_TASK_DEADLINE_PHASE_COUNT
-            _capacity = _observed_bulk_chunk_capacity(
-                chunk, tasks, arms, dispatch, _execution_accessors, model_for, vision_model,
-                metered_only, executor, _vision or _pinned)
             _task_bound_s = _bulk_task_coordinator_bound_s(_plan_deadline_s)
-            _admission_bound_s = (_bulk_fan_coordinator_bound_s(_plan_deadline_s, len(chunk), _capacity)
-                                  / BULK_COORDINATOR_SCHEDULING_MARGIN)
-            _fan_clock = FanAdmissionClock(chunk, admission_bound=_admission_bound_s,
-                                           execution_bound=_plan_deadline_s, monotonic=_time.monotonic,
-                                           admission_callback=admission_callback)
-            _task_fan_clocks.update(dict.fromkeys(chunk, _fan_clock))
+
+            def _task_clock_bounds(index, current_width, _attempt_count=_attempt_count,
+                                   _launch_delay_s=_launch_delay_s):
+                task_deadline = deadline_s
+                if not (_vision or _pinned) and deadline_s == BULK_DELEGATE_DEFAULT_DEADLINE_S:
+                    task_deadline = max(_bulk_task_lane_deadline(tasks[index], ln, model)
+                                        for ln, model in arms)
+                plan_deadline = task_deadline * _attempt_count + _launch_delay_s / BULK_TASK_DEADLINE_PHASE_COUNT
+                capacity = _observed_bulk_chunk_capacity(
+                    [index], tasks, arms, dispatch, _execution_accessors, model_for, vision_model,
+                    metered_only, executor, _vision or _pinned)
+                admission_bound = (_bulk_fan_coordinator_bound_s(plan_deadline, current_width, capacity)
+                                   / BULK_COORDINATOR_SCHEDULING_MARGIN)
+                return admission_bound, plan_deadline
+            _fan_event = _th.Event()
             ex = _cf.ThreadPoolExecutor(max_workers=_fan_worker_count)
             _fan_timed_out = False
             _fan_deliberate_stop = None
             import contextvars
             def _run_and_stamp_task(index, task, fan_clock):
-                result_index, row = _run_task_on_lane(index, task, fan_clock)
+                budget_token = _execution_accessors.bulk_budget_task_index_context.set(index)
+                pre_ticket = None
+                try:
+                    if _budget is not None and (_vision or _pinned):
+                        pre_ticket = _reserve_paid_request(pre_reserve=True)
+                    result_index, row = _run_task_on_lane(index, task, fan_clock)
+                except _STOP_TYPES as error:
+                    reason = getattr(error, "reason", None)
+                    if reason not in ("budget_exhausted", "estimate_unavailable"):
+                        raise
+                    result_index, row = index, {
+                        "text": None, "lane": None, "use_name": None, "model": None,
+                        "billed": False, "cost": 0.0, "reason": reason, "error": str(error)}
+                finally:
+                    _release_unsent_paid_request(pre_ticket)
+                    with _budget_condition:
+                        _budget_pre_reserved.pop(index, None)
+                    _execution_accessors.bulk_budget_task_index_context.reset(budget_token)
                 row.update(fan_clock.task_deadlines(index).timing_outcome(_time.monotonic()))
                 if row.get("deadline_timing") == "past_grace":
                     row.update(text=None, outcome=_execution_accessors.DEADLINE_EXCEEDED,
                                reason="past_grace", error="task completed past execution grace")
                 return result_index, row
 
-            _fut_idx = {ex.submit(contextvars.copy_context().run, _run_and_stamp_task, i, tasks[i], _fan_clock): i for i in chunk}
+            _fut_idx = {}
 
             def _settle_fan_future(fut, future_indices=_fut_idx, callback_bound=_task_bound_s):
-                nonlocal _spent
+                nonlocal _spent, _budget_uncertain
                 try:
                     i, res = fut.result()
                 except _STOP_TYPES:
@@ -1822,74 +2145,159 @@ def bulk_delegate(tasks, intent, system=None, reasoning=None, max_workers=None,
                     i, res = future_indices[fut], {"text": None, "lane": "?", "use_name": "?", "model": "?", "billed": False,
                                              "reason": "task_crashed", "error": f"{type(_e).__name__}: {str(_e)[:70]}"}
                 results[i] = res
-                _spent += float(res.get("cost") or 0.0)      # ACTUAL cost drives the cap — never an estimate
+                with _budget_condition:
+                    actual_cost = float(res.get("cost") or 0.0)
+                    _spent += actual_cost
+                    if actual_cost > 0:
+                        _budget_settled_costs.append(actual_cost)
+                    tickets = [ticket for ticket in _budget_pending.pop(i, []) if ticket["sent"]]
+                    if tickets:
+                        uncertain_tickets = tickets[:-1] if actual_cost > 0 else tickets
+                        _budget_uncertain += sum(ticket["estimate"] for ticket in uncertain_tickets)
+                    _budget_pre_reserved.pop(i, None)
+                    _budget_condition.notify_all()
                 try:
                     if settled_result_callback is not None:
                         _settle_callback_with_bound(settled_result_callback, i, res, callback_bound)
                 finally:
                     _checkpoint(i, res)
 
-            try:
-                _pending = dict(_fut_idx)
-                for fut in _pending:
-                    fut.add_done_callback(lambda _fut, clock=_fan_clock: clock.event.set())
-                while _pending:
-                    _fan_clock.event.clear()
-                    for fut, i in list(_pending.items()):
-                        if fut.done():
-                            _pending.pop(fut)
-                            try:
-                                _settle_fan_future(fut)
-                            except _STOP_TYPES as _deliberate_stop:
-                                if _fan_deliberate_stop is None:
-                                    _fan_deliberate_stop = _deliberate_stop
+            from functools import partial as _paid_partial
+            _paid_wrapper = (_paid_partial(limit_bulk_paid_provider_send, _paid_send_semaphore,
+                                           _reserve_paid_request, _release_unsent_paid_request)
+                             if _paid_send_semaphore is not None or _budget is not None else None)
+            _paid_send_token = _execution_accessors.bulk_paid_send_wrapper_context.set(_paid_wrapper)
+            def coordinate_bulk_chunk_admission(
+                    chunk=chunk, _fan_worker_count=_fan_worker_count,
+                    _fut_idx=_fut_idx, _task_bound_s=_task_bound_s, c0=c0,
+                    _paid_send_token=_paid_send_token, ex=ex):
+                nonlocal _fan_timed_out, _fan_deliberate_stop, _fan_event, _budget_final_refusal
+                try:
+                    _pending = {}
+                    _next_chunk_task = iter(chunk)
+                    _chunk_exhausted = False
+                    _unknown_probe = 1
+                    _last_width = None
+                    _issued_count = 0
+                    while _pending or not _chunk_exhausted:
+                        if _fan_deliberate_stop is not None and not _pending:
+                            break
+                        _fan_event.clear()
+                        if _requested_fan_width is not None:
+                            _current_width = min(_fan_worker_count, int(_requested_fan_width))
+                            _current_source = _width_source
+                        elif _vision or _pinned:
+                            _current_width = min(_fan_worker_count, LEGACY_PAID_FAN_WIDTH)
+                            _current_source = _width_source
                         else:
-                            _reason = _fan_clock.expired(i)
-                            if _reason:
-                                _pending.pop(fut)
-                                _fan_timed_out = True
-                                fut.cancel()
-                                res = {"text": None, "lane": None, "use_name": None, "model": None,
-                                       "billed": False, "reason": _reason,
-                                       "error": (f"queue admission wait exhausted {_fan_clock.admission_bound:.3f}s bound"
-                                                 if _reason == "dispatch_saturated" else
-                                                 f"fan coordinator exceeded derived {_reason} bound")}
-                                if _reason != "dispatch_saturated":
-                                    res["reason"] = "past_grace"
-                                    res["outcome"] = _execution_accessors.DEADLINE_EXCEEDED
-                                    res.update(_fan_clock.task_deadlines(i).timing_outcome(_time.monotonic()))
-                                    res["elapsed_observed_s"] = res.pop("elapsed_s")
-                                    res["deadline_timing"] = "past_grace"
-                                results[i] = res
+                            _current_width, _current_source = bulk_plan_fan_width(
+                                arms, dispatch, _fan_worker_count, _unknown_probe)
+                        if _current_width != _last_width:
+                            _last_width = _current_width
+                            if stats is not None:
+                                stats["fan_width"] = _current_width
+                                stats["fan_width_source"] = _current_source
+                            if len(_fut_idx) == 0:
+                                _bulk_notify(f"bulk width {_current_width} from {_current_source}")
+                        while len(_pending) < _current_width and not _chunk_exhausted and _fan_deliberate_stop is None:
+                            with _budget_condition:
+                                _cap_committed = (_budget is not None and _budget_paid_seen
+                                                  and _budget_committed() >= _budget)
+                                _cap_spent = _budget is not None and _budget_paid_seen and _spent >= _budget
+                                if (_cap_spent or (_cap_committed and not _pending)) and not _budget_pending:
+                                    _budget_final_refusal = True
+                            if _cap_committed and not _budget_final_refusal:
+                                break
+                            try:
+                                i = next(_next_chunk_task)
+                            except StopIteration:
+                                _chunk_exhausted = True
+                                break
+                            _issued_count += 1
+                            if _budget_final_refusal:
                                 try:
-                                    if settled_result_callback is not None:
-                                        _settle_callback_with_bound(settled_result_callback, i, res, _task_bound_s)
-                                finally:
-                                    _checkpoint(i, res)
-                    if _pending:
-                        _next = min(_fan_clock.deadline(i) for i in _pending.values())
-                        _fan_clock.event.wait(max(0.0, _next - _time.monotonic()))
-            finally:
-                # Normal chunks still drain completely. A timed-out chunk never joins a wedged worker; Python cannot
-                # preempt it, and admitted calls remain uncancelled so any eventual billing is recorded by the ledger.
-                ex.shutdown(wait=not _fan_timed_out)
+                                    estimate = _paid_task_estimate(i)
+                                except _STOP_TYPES:
+                                    estimate = None
+                                if estimate is not None:
+                                    with _budget_condition:
+                                        used = _budget_committed()
+                                        cannot_fit = used + estimate > _budget
+                                        can_settle = _budget_has_settling_ticket()
+                                    if cannot_fit and not can_settle:
+                                        row = _budget_refused_row(used, estimate)
+                                        results[i] = row
+                                        try:
+                                            if settled_result_callback is not None:
+                                                _settle_callback_with_bound(settled_result_callback, i, row, _task_bound_s)
+                                        finally:
+                                            _checkpoint(i, row)
+                                        continue
+                            _task_admission_bound, _task_execution_bound = _task_clock_bounds(i, _current_width)
+                            _task_clock = FanAdmissionClock([i], admission_bound=_task_admission_bound,
+                                                             execution_bound=_task_execution_bound,
+                                                             monotonic=_time.monotonic,
+                                                             admission_callback=admission_callback)
+                            if not _fut_idx:
+                                _fan_event = _task_clock.event
+                            else:
+                                _task_clock.event = _fan_event
+                            _task_fan_clocks[i] = _task_clock
+                            fut = ex.submit(contextvars.copy_context().run, _run_and_stamp_task, i, tasks[i], _task_clock)
+                            _fut_idx[fut] = i
+                            _pending[fut] = i
+                            fut.add_done_callback(lambda _fut, event=_fan_event: event.set())
+                        for fut, i in list(_pending.items()):
+                            if fut.done():
+                                _pending.pop(fut)
+                                try:
+                                    _settle_fan_future(fut)
+                                except _STOP_TYPES as _deliberate_stop:
+                                    if _fan_deliberate_stop is None:
+                                        _fan_deliberate_stop = _deliberate_stop
+                            else:
+                                _task_clock = _task_fan_clocks[i]
+                                _reason = _task_clock.expired(i)
+                                if _reason:
+                                    _pending.pop(fut)
+                                    _fan_timed_out = True
+                                    fut.cancel()
+                                    _abandon_paid_task(i)
+                                    res = {"text": None, "lane": None, "use_name": None, "model": None,
+                                           "billed": False, "reason": _reason,
+                                           "error": (f"queue admission wait exhausted {_task_clock.admission_bound:.3f}s bound"
+                                                     if _reason == "dispatch_saturated" else
+                                                     f"fan coordinator exceeded derived {_reason} bound")}
+                                    if _reason != "dispatch_saturated":
+                                        res["reason"] = "past_grace"
+                                        res["outcome"] = _execution_accessors.DEADLINE_EXCEEDED
+                                        res.update(_task_clock.task_deadlines(i).timing_outcome(_time.monotonic()))
+                                        res["elapsed_observed_s"] = res.pop("elapsed_s")
+                                        res["deadline_timing"] = "past_grace"
+                                    results[i] = res
+                                    try:
+                                        if settled_result_callback is not None:
+                                            _settle_callback_with_bound(settled_result_callback, i, res, _task_bound_s)
+                                    finally:
+                                        _checkpoint(i, res)
+                        if _requested_fan_width is None and not (_vision or _pinned):
+                            _all_admitted = _pending and all(
+                                _task_fan_clocks[i].admitted_at(i) is not None for i in _pending.values())
+                            if _all_admitted and any(capacity is None for capacity in fan_lane_capacities(arms, dispatch).values()):
+                                _unknown_probe += 1
+                                if _unknown_probe <= _fan_worker_count and not _chunk_exhausted:
+                                    continue
+                        if _pending:
+                            _next = min(_task_fan_clocks[i].deadline(i) for i in _pending.values())
+                            _fan_event.wait(max(0.0, _next - _time.monotonic()))
+                finally:
+                    _execution_accessors.bulk_paid_send_wrapper_context.reset(_paid_send_token)
+                    # Normal chunks still drain completely. A timed-out chunk never joins a wedged worker; Python cannot
+                    # preempt it, and admitted calls remain uncancelled so any eventual billing is recorded by the ledger.
+                    ex.shutdown(wait=not _fan_timed_out)
+            coordinate_bulk_chunk_admission()
             if _fan_deliberate_stop is not None:
                 raise _fan_deliberate_stop
-    if _stopped_at is not None:                              # everything from the stop point on was NEVER issued
-        import sys as _sysbd
-        _left = todo[_stopped_at:]
-        print("[spendguard] bulk_delegate: budget cap $%.2f reached (spent $%.2f) — %d task(s) UNISSUED (not spent "
-              "to N; in-flight calls that already ran still bill)." % (_budget, _spent, len(_left)), file=_sysbd.stderr)
-        for i in _left:
-            results[i] = {"text": None, "lane": None, "use_name": None, "model": None, "billed": False,
-                          "reason": "budget_exhausted",
-                          "error": "budget cap $%.2f reached (spent $%.2f) — task unissued" % (_budget, _spent)}
-            try:
-                if settled_result_callback is not None:
-                    _settle_callback_with_bound(settled_result_callback, i, results[i], _task_bound_s)
-            finally:
-                _checkpoint(i, results[i])
-
     # on_miss="batch": the lanes ran with NO realtime fallback; take the MISS SET (rows with no text) as ONE group
     # and degrade it toward BATCH, not per-task realtime. With batch_submit, submit the whole remainder ONCE and
     # mark those rows queued_batch (async — never block on the 24h window); without it, mark them batch_eligible so
@@ -2417,6 +2825,7 @@ from . import routing_accessors
 routing_accessors.set__lane_fee_resolver(_lane_fee)
 routing_accessors.set_lane_utilization_resolver(lane_utilization)
 routing_accessors.set_bulk_delegate_resolver(bulk_delegate)
+routing_accessors.set_queue_plan_drain_width_resolver(queue_plan_drain_width)
 lane_fan_estimate = estimate_fan
 routing_accessors.set_lane_fan_estimate_resolver(estimate_fan)
 
