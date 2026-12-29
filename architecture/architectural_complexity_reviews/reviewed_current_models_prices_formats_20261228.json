@@ -1,0 +1,186 @@
+{
+  "justification": "Current models and prices, vendor reply formats and measured plan size limits add decisions to existing call, price and catalog functions; simplification follows separately under the function-first rule.",
+  "minor": "3.11",
+  "records": {
+    "src/spendguard/analyze/measurement/lane_servability.py": {
+      "old": {
+        "max_cc": 20,
+        "mi": 26.57420934268699
+      },
+      "new": {
+        "max_cc": 20,
+        "mi": 24.336082584088985
+      }
+    },
+    "src/spendguard/generate/execution/antigravity_exec.py": {
+      "old": {
+        "max_cc": 27,
+        "mi": 39.18912569417218
+      },
+      "new": {
+        "max_cc": 34,
+        "mi": 36.91028550101928
+      }
+    },
+    "src/spendguard/generate/execution/codex_exec.py": {
+      "old": {
+        "max_cc": 29,
+        "mi": 6.372779458244237
+      },
+      "new": {
+        "max_cc": 30,
+        "mi": 0.715825641869769
+      }
+    },
+    "src/spendguard/generate/execution/grok_exec.py": {
+      "old": {
+        "max_cc": 23,
+        "mi": 38.46540436824179
+      },
+      "new": {
+        "max_cc": 29,
+        "mi": 35.277901399140006
+      }
+    },
+    "src/spendguard/generate/execution/kimi_exec.py": {
+      "old": {
+        "max_cc": 31,
+        "mi": 42.16375134841088
+      },
+      "new": {
+        "max_cc": 35,
+        "mi": 40.45114758588488
+      }
+    },
+    "src/spendguard/generate/execution/lane_health.py": {
+      "old": {
+        "max_cc": 18,
+        "mi": 38.34066064742426
+      },
+      "new": {
+        "max_cc": 12,
+        "mi": 16.424229892347867
+      }
+    },
+    "src/spendguard/generate/execution/providers.py": {
+      "old": {
+        "max_cc": 11,
+        "mi": 46.019592416703176
+      },
+      "new": {
+        "max_cc": 13,
+        "mi": 40.727025853780056
+      }
+    },
+    "src/spendguard/generate/execution/schema.py": {
+      "old": {
+        "max_cc": 9,
+        "mi": 55.940605061755555
+      },
+      "new": {
+        "max_cc": 39,
+        "mi": 0.0
+      }
+    },
+    "src/spendguard/generate/execution/submit.py": {
+      "old": {
+        "max_cc": 34,
+        "mi": 12.358254868584226
+      },
+      "new": {
+        "max_cc": 34,
+        "mi": 9.66474399405693
+      }
+    },
+    "src/spendguard/generate/execution/subscription_exec.py": {
+      "old": {
+        "max_cc": 28,
+        "mi": 51.64012300193045
+      },
+      "new": {
+        "max_cc": 35,
+        "mi": 48.76649109049872
+      }
+    },
+    "src/spendguard/generate/work_integrity/output_contract.py": {
+      "old": {
+        "max_cc": 74,
+        "mi": 27.696371885958474
+      },
+      "new": {
+        "max_cc": 131,
+        "mi": 11.173799860976194
+      }
+    },
+    "src/spendguard/manage/token_operations/lane_recovery.py": {
+      "old": {
+        "max_cc": 17,
+        "mi": 37.07689223818465
+      },
+      "new": {
+        "max_cc": 17,
+        "mi": 35.08123493720811
+      }
+    },
+    "src/spendguard/store/configuration/lane_subprocess_env.py": {
+      "old": {
+        "max_cc": 6,
+        "mi": 83.20587872267912
+      },
+      "new": {
+        "max_cc": 6,
+        "mi": 82.27476467124187
+      }
+    },
+    "src/spendguard/store/reference_data/catalog_price_authoring.py": {
+      "old": {
+        "max_cc": 27,
+        "mi": 38.398466988650554
+      },
+      "new": {
+        "max_cc": 24,
+        "mi": 36.41227644977325
+      }
+    },
+    "src/spendguard/store/reference_data/catalog_seed_rendering.py": {
+      "old": {
+        "max_cc": 19,
+        "mi": 64.9860096638461
+      },
+      "new": {
+        "max_cc": 24,
+        "mi": 38.997796865585265
+      }
+    },
+    "src/spendguard/store/reference_data/lane_registry.py": {
+      "old": {
+        "max_cc": 2,
+        "mi": 85.663672112438
+      },
+      "new": {
+        "max_cc": 2,
+        "mi": 83.99303627398784
+      }
+    },
+    "src/spendguard/store/reference_data/pricing.py": {
+      "old": {
+        "max_cc": 23,
+        "mi": 25.82654388083465
+      },
+      "new": {
+        "max_cc": 30,
+        "mi": 19.438392686944155
+      }
+    },
+    "src/spendguard/store/reference_data/request_billed_bound.py": {
+      "old": {
+        "max_cc": 10,
+        "mi": 42.27582743045928
+      },
+      "new": {
+        "max_cc": 10,
+        "mi": 20.969012259855283
+      }
+    }
+  }
+}
