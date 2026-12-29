@@ -5,6 +5,7 @@ align_test_startup_home(prefix=__name__)
 
 from unittest.mock import patch
 import json
+import math
 import sys
 from pathlib import Path
 
@@ -27,6 +28,10 @@ LONG_PROMPT_CATALOG_PROVIDERS = ("openai", "xai", "gemini", "qwen")
 LONG_PROMPT_TEST_MODEL = "long-prompt-fixture"
 LONG_PROMPT_OFFICIAL_EXPECTATIONS = Path(__file__).with_name("fixtures") / "catalog_long_prompt_official_expectations.json"
 LONG_PROMPT_IMPORTER_DIRECTORY = Path(__file__).resolve().parents[1] / "scripts"
+SAVED_LONG_PROMPT_BASE_MULTIPLIER = 1.75
+SAVED_LONG_PROMPT_OVERRIDE_MULTIPLIER = 3
+SAVED_LONG_PROMPT_REGRESSION_MODEL = "gpt-6-sol"
+SAVED_LONG_PROMPT_REGRESSION_INPUT_RATE = 7.0
 
 
 def test_long_prompt_tiers_per_request():
@@ -144,6 +149,73 @@ def test_catalog_long_prompt_boundaries():
                     assert actual == expected, (provider, model, batch, prompt, actual, expected)
 
 
+def test_saved_base_rescales_every_shipped_long_prompt_card_at_its_boundary():
+    catalog = model_catalog.catalog_seed_document(read_only=True)["models"]
+    tested = 0
+    for identifier, record in catalog.items():
+        cards = [record.get("price"), *(record.get("price_intervals") or [])]
+        for shipped in cards:
+            if not isinstance(shipped, dict) or not shipped.get("long_prompt"):
+                continue
+            saved = {field: shipped[field] * SAVED_LONG_PROMPT_BASE_MULTIPLIER
+                     for field in model_catalog.CATALOG_PRICE_RATE_FIELDS if shipped.get(field) is not None}
+            saved.update(source="saved price fixture", verified=shipped.get("verified") or record["as_of"])
+            floor = {"id": identifier, "provider": record["provider"], "price": shipped}
+            overlay = {"id": identifier, "provider": record["provider"], "price": saved}
+            merged = model_catalog._layer_catalog_overlay_record(floor, overlay)
+            card = merged["price"]
+            assert "estimated" in card["long_prompt"]["source"], identifier
+            for rate_class, shipped_long_rate in shipped["long_prompt"]["rates"].items():
+                if shipped.get(rate_class):
+                    assert math.isclose(card["long_prompt"]["rates"][rate_class],
+                                        shipped_long_rate * SAVED_LONG_PROMPT_BASE_MULTIPLIER), (identifier, rate_class)
+            threshold = shipped["long_prompt"]["threshold_prompt_tokens"]
+            with patch.object(model_catalog, "_load_records", return_value={identifier: merged}):
+                for input_tokens in (threshold - 1, threshold + 1):
+                    high = input_tokens > threshold
+                    for batch, input_field in ((False, "in_"), (True, "batch_in")):
+                        if card.get(input_field) is None:
+                            continue
+                        if high and input_field in card["long_prompt"].get("not_offered_rate_classes", ()):
+                            continue
+                        expected_rate = (card["long_prompt"]["rates"].get(input_field, card[input_field])
+                                         if high else card[input_field])
+                        actual = (pricing.batch_cost if batch else pricing.realtime_cost)(
+                            identifier, input_tokens, 0, provider=record["provider"])
+                        assert math.isclose(actual, input_tokens * expected_rate / pricing.ONE_MILLION), (
+                            identifier, batch, input_tokens, actual)
+            own = {**saved, "long_prompt": {**shipped["long_prompt"],
+                   "rates": {field: value * SAVED_LONG_PROMPT_OVERRIDE_MULTIPLIER
+                             for field, value in shipped["long_prompt"]["rates"].items()},
+                   "source": saved["source"]}}
+            own_card = model_catalog._layer_catalog_overlay_record(floor, {**overlay, "price": own})["price"]
+            assert own_card["long_prompt"] == own["long_prompt"], identifier
+            tested += 1
+    assert tested
+
+
+def test_saved_catalog_card_prices_its_own_base_and_scaled_long_tier():
+    identifier = SAVED_LONG_PROMPT_REGRESSION_MODEL
+    shipped = model_catalog.catalog_seed_document(read_only=True)["models"][identifier]
+    threshold = shipped["price"]["long_prompt"]["threshold_prompt_tokens"]
+    saved_rate = SAVED_LONG_PROMPT_REGRESSION_INPUT_RATE
+    saved = {"provider": shipped["provider"], "price": {
+        "in_": saved_rate, "out": shipped["price"]["out"],
+        "source": "saved card fixture", "verified": shipped["price"]["verified"]}}
+    overlay_path = Path(model_catalog._overlay_path())
+    overlay_path.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        overlay_path.write_text(json.dumps({"models": {identifier: saved}}))
+        assert model_catalog.model_record(identifier)["price"]["in_"] == saved_rate, model_catalog.model_record(identifier)["price"]
+        short_cost = pricing.realtime_cost(identifier, threshold - 1, 0)
+        assert math.isclose(short_cost, (threshold - 1) * saved_rate / pricing.ONE_MILLION), short_cost
+        shipped_ratio = shipped["price"]["long_prompt"]["rates"]["in_"] / shipped["price"]["in_"]
+        assert math.isclose(pricing.realtime_cost(identifier, threshold + 1, 0),
+                            (threshold + 1) * saved_rate * shipped_ratio / pricing.ONE_MILLION)
+    finally:
+        overlay_path.unlink()
+
+
 def test_packaged_catalog_covers_published_long_prompt_rates():
     documented = json.loads(LONG_PROMPT_OFFICIAL_EXPECTATIONS.read_text())
     catalog = model_catalog.catalog_seed_document()["models"]
@@ -221,6 +293,8 @@ if __name__ == "__main__":
     test_strict_bound_uses_high_tier_when_possible()
     test_long_prompt_inclusive_threshold()
     test_catalog_long_prompt_boundaries()
+    test_saved_base_rescales_every_shipped_long_prompt_card_at_its_boundary()
+    test_saved_catalog_card_prices_its_own_base_and_scaled_long_tier()
     test_packaged_catalog_covers_published_long_prompt_rates()
     test_importer_reports_dropped_source_price_fields()
     test_unpriced_catalog_records_explain_official_gap()

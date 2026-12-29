@@ -124,6 +124,8 @@ record_script_check(fails, "embed_batch on a non-batch provider errors and point
 # ── submit.estimate_submission_jsonl_cost prices an embeddings batch by INPUT tokens, out=0 (not $0) ──
 est = submit.estimate_submission_jsonl_cost(rb["jsonl"], "text-embedding-3-small", batch=True)
 record_script_check(fails, "estimate prices the embeddings batch by input (out_tok=0, cost>0)", est["out_tok"] == 0 and est["cost"] > 0 and est["requests"] == 3)
+record_script_check(fails, "embedding batch estimate names its unpublished rate basis",
+   "estimated" in est["price_basis"] and "batch rate not stated" in est["price_basis"])
 
 # ── Voyage registered (OpenAI-compatible /embeddings) → a voyage-* id routes to the voyage provider ──
 record_script_check(fails, "voyage-3 routes to the voyage provider (registered)", adapters.provider_for("voyage-3") == "voyage")

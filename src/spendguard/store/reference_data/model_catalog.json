@@ -16949,6 +16949,12 @@
           "source": "https://developers.openai.com/api/docs/models/gpt-5.2-pro",
           "verified": "2026-12-28",
           "status": "not_supported"
+        },
+        "batch_chat": {
+          "status": "not_stated",
+          "method": "prompt_checked",
+          "source": "https://developers.openai.com/api/docs/models/gpt-5.2-pro.md",
+          "verified": "2026-12-28"
         }
       },
       "gpt-5.4-pro": {
@@ -16959,6 +16965,12 @@
           "source": "https://developers.openai.com/api/docs/models/gpt-5.4-pro",
           "verified": "2026-12-28",
           "status": "not_supported"
+        },
+        "batch_chat": {
+          "status": "not_stated",
+          "method": "prompt_checked",
+          "source": "https://developers.openai.com/api/docs/models/gpt-5.4-pro.md",
+          "verified": "2026-12-28"
         }
       },
       "gpt-5.5-pro": {
@@ -17988,29 +18000,15 @@
         }
       },
       "jev-1.14.0": {
-        "chat": {
-          "status": "not_stated",
-          "method": "prompt_schema",
-          "source": "https://docs.typesafe.ai/models",
-          "verified": "2026-12-28"
-        },
-        "batch_chat": {
-          "status": "not_stated",
-          "method": "prompt_schema",
+        "_model": {
+          "status": "not_text_model",
           "source": "https://docs.typesafe.ai/models",
           "verified": "2026-12-28"
         }
       },
       "jev-1.13.0": {
-        "chat": {
-          "status": "not_stated",
-          "method": "prompt_schema",
-          "source": "https://docs.typesafe.ai/models",
-          "verified": "2026-12-28"
-        },
-        "batch_chat": {
-          "status": "not_stated",
-          "method": "prompt_schema",
+        "_model": {
+          "status": "not_text_model",
           "source": "https://docs.typesafe.ai/models",
           "verified": "2026-12-28"
         }
@@ -18058,17 +18056,1790 @@
         }
       },
       "jev-1.16.0": {
+        "_model": {
+          "status": "not_text_model",
+          "source": "https://docs.typesafe.ai/models",
+          "verified": "2026-12-28"
+        }
+      },
+      "gemini-3.1-flash-lite-image": {
+        "_model": {
+          "status": "not_text_model",
+          "source": "https://aistudio.google.com/docs/models/gemini-3.1-flash-lite-image",
+          "verified": "2026-12-28"
+        }
+      },
+      "gemini-flash-lite-latest": {
         "chat": {
           "status": "not_stated",
-          "method": "prompt_schema",
-          "source": "https://docs.typesafe.ai/models",
+          "method": "prompt_checked",
+          "source": "https://aistudio.google.com/docs/models#latest",
           "verified": "2026-12-28"
         },
         "batch_chat": {
           "status": "not_stated",
-          "method": "prompt_schema",
-          "source": "https://docs.typesafe.ai/models",
+          "method": "prompt_checked",
+          "source": "https://aistudio.google.com/docs/models#latest",
           "verified": "2026-12-28"
+        }
+      },
+      "gpt-image-2.6-flare": {
+        "_model": {
+          "status": "not_text_model",
+          "source": "https://developers.openai.com/api/docs/models/gpt-image-2.6-flare.md",
+          "verified": "2026-12-28"
+        }
+      },
+      "gemini-pro-latest": {
+        "chat": {
+          "status": "not_stated",
+          "method": "prompt_checked",
+          "source": "https://aistudio.google.com/docs/models#latest",
+          "verified": "2026-12-28"
+        },
+        "batch_chat": {
+          "status": "not_stated",
+          "method": "prompt_checked",
+          "source": "https://aistudio.google.com/docs/models#latest",
+          "verified": "2026-12-28"
+        }
+      },
+      "gemini-decision-2": {
+        "_model": {
+          "status": "not_text_model",
+          "source": "https://aistudio.google.com/docs/models/gemini-decision-2",
+          "verified": "2026-12-28"
+        }
+      },
+      "grok-imagine-video-1.5": {
+        "_model": {
+          "status": "not_text_model",
+          "source": "https://docs.grok.com/developers/models/grok-imagine-video-1.5",
+          "verified": "2026-12-28"
+        }
+      },
+      "grok-imagine-video-1.5-lite": {
+        "_model": {
+          "status": "not_text_model",
+          "source": "https://docs.grok.com/developers/models/grok-imagine-video-1.5-lite",
+          "verified": "2026-12-28"
+        }
+      },
+      "gpt-realtime-2.1-mini": {
+        "_model": {
+          "status": "not_text_model",
+          "source": "https://developers.openai.com/api/docs/models/gpt-realtime-2.1-mini.md",
+          "verified": "2026-12-28"
+        }
+      },
+      "gpt-image-2.5-sunburst": {
+        "_model": {
+          "status": "not_text_model",
+          "source": "https://developers.openai.com/api/docs/models/gpt-image-2.5-sunburst.md",
+          "verified": "2026-12-28"
+        }
+      },
+      "gpt-6-astra-healthcare": {
+        "chat": {
+          "status": "not_stated",
+          "method": "prompt_checked",
+          "source": "https://developers.openai.com/api/docs/models",
+          "verified": "2026-12-28"
+        },
+        "batch_chat": {
+          "status": "not_stated",
+          "method": "prompt_checked",
+          "source": "https://developers.openai.com/api/docs/models",
+          "verified": "2026-12-28"
+        }
+      },
+      "gpt-audio": {
+        "_model": {
+          "status": "not_text_model",
+          "source": "https://developers.openai.com/api/docs/models/gpt-audio.md",
+          "verified": "2026-12-28"
+        }
+      },
+      "antigravity-preview-09-2026": {
+        "chat": {
+          "status": "not_stated",
+          "method": "prompt_checked",
+          "source": "https://aistudio.google.com/docs/models/antigravity-preview-09-2026",
+          "verified": "2026-12-28"
+        },
+        "batch_chat": {
+          "status": "not_stated",
+          "method": "prompt_checked",
+          "source": "https://aistudio.google.com/docs/models/antigravity-preview-09-2026",
+          "verified": "2026-12-28"
+        }
+      },
+      "omni-moderation-latest": {
+        "_model": {
+          "status": "not_text_model",
+          "source": "https://developers.openai.com/api/docs/models/omni-moderation-latest.md",
+          "verified": "2026-12-28"
+        }
+      },
+      "gemini-2.5-pro": {
+        "chat": {
+          "status": "supported",
+          "method": "chat_json_schema",
+          "source": "https://aistudio.google.com/docs/openai",
+          "verified": "2026-12-28",
+          "fallback_method": "chat_json_object"
+        },
+        "batch_chat": {
+          "status": "supported",
+          "method": "chat_json_schema",
+          "source": "https://aistudio.google.com/docs/openai",
+          "verified": "2026-12-28",
+          "fallback_method": "chat_json_object"
+        }
+      },
+      "gemini-embedding-001": {
+        "_model": {
+          "status": "not_text_model",
+          "source": "https://aistudio.google.com/docs/models/gemini-embedding-001",
+          "verified": "2026-12-28"
+        }
+      },
+      "antigravity-preview-05-2026": {
+        "chat": {
+          "status": "not_stated",
+          "method": "prompt_checked",
+          "source": "https://aistudio.google.com/docs/models/antigravity-preview-05-2026",
+          "verified": "2026-12-28"
+        },
+        "batch_chat": {
+          "status": "not_stated",
+          "method": "prompt_checked",
+          "source": "https://aistudio.google.com/docs/models/antigravity-preview-05-2026",
+          "verified": "2026-12-28"
+        }
+      },
+      "gpt-audio-1.5": {
+        "_model": {
+          "status": "not_text_model",
+          "source": "https://developers.openai.com/api/docs/models/gpt-audio-1.5.md",
+          "verified": "2026-12-28"
+        }
+      },
+      "glm-5.4": {
+        "chat": {
+          "status": "supported",
+          "method": "chat_json_object",
+          "source": "https://docs.z.ai/api-reference/llm/chat-completion",
+          "verified": "2026-12-28"
+        },
+        "batch_chat": {
+          "status": "supported",
+          "method": "chat_json_object",
+          "source": "https://docs.z.ai/api-reference/llm/chat-completion",
+          "verified": "2026-12-28"
+        }
+      },
+      "text-embedding-ada-002": {
+        "_model": {
+          "status": "not_text_model",
+          "source": "https://developers.openai.com/api/docs/models/text-embedding-ada-002.md",
+          "verified": "2026-12-28"
+        }
+      },
+      "gpt-6.1-terra-healthcare": {
+        "chat": {
+          "status": "not_stated",
+          "method": "prompt_checked",
+          "source": "https://developers.openai.com/api/docs/models",
+          "verified": "2026-12-28"
+        },
+        "batch_chat": {
+          "status": "not_stated",
+          "method": "prompt_checked",
+          "source": "https://developers.openai.com/api/docs/models",
+          "verified": "2026-12-28"
+        }
+      },
+      "gemini-3.1-flash-image": {
+        "_model": {
+          "status": "not_text_model",
+          "source": "https://aistudio.google.com/docs/models/gemini-3.1-flash-image",
+          "verified": "2026-12-28"
+        }
+      },
+      "gpt-6.2-astra-healthcare": {
+        "chat": {
+          "status": "not_stated",
+          "method": "prompt_checked",
+          "source": "https://developers.openai.com/api/docs/models",
+          "verified": "2026-12-28"
+        },
+        "batch_chat": {
+          "status": "not_stated",
+          "method": "prompt_checked",
+          "source": "https://developers.openai.com/api/docs/models",
+          "verified": "2026-12-28"
+        }
+      },
+      "gemini-3.5-transcribe": {
+        "_model": {
+          "status": "not_text_model",
+          "source": "https://aistudio.google.com/docs/models/gemini-3.5-transcribe#pricing-gemini-3-5-transcribe",
+          "verified": "2026-12-28"
+        }
+      },
+      "gpt-4o-mini-transcribe": {
+        "_model": {
+          "status": "not_text_model",
+          "source": "https://developers.openai.com/api/docs/models/gpt-4o-mini-transcribe.md",
+          "verified": "2026-12-28"
+        }
+      },
+      "kimi-k3.2-flash": {
+        "chat": {
+          "status": "supported",
+          "method": "chat_json_schema",
+          "source": "https://platform.kimi.ai/docs/api/chat.md",
+          "verified": "2026-12-28",
+          "fallback_method": "chat_json_object"
+        },
+        "batch_chat": {
+          "status": "supported",
+          "method": "chat_json_schema",
+          "source": "https://platform.kimi.ai/docs/api/chat.md",
+          "verified": "2026-12-28",
+          "fallback_method": "chat_json_object"
+        }
+      },
+      "gemini-2.5-flash": {
+        "chat": {
+          "status": "supported",
+          "method": "chat_json_schema",
+          "source": "https://aistudio.google.com/docs/openai",
+          "verified": "2026-12-28",
+          "fallback_method": "chat_json_object"
+        },
+        "batch_chat": {
+          "status": "supported",
+          "method": "chat_json_schema",
+          "source": "https://aistudio.google.com/docs/openai",
+          "verified": "2026-12-28",
+          "fallback_method": "chat_json_object"
+        }
+      },
+      "claude-opus-4-5-20251101": {
+        "messages": {
+          "status": "supported",
+          "method": "anthropic_json_schema",
+          "source": "https://platform.claude.com/docs/en/build-with-claude/structured-outputs",
+          "verified": "2026-12-28"
+        },
+        "batch_messages": {
+          "status": "supported",
+          "method": "anthropic_json_schema",
+          "source": "https://platform.claude.com/docs/en/build-with-claude/structured-outputs",
+          "verified": "2026-12-28"
+        }
+      },
+      "gpt-realtime-translate": {
+        "_model": {
+          "status": "not_text_model",
+          "source": "https://developers.openai.com/api/docs/models/gpt-realtime-translate.md",
+          "verified": "2026-12-28"
+        }
+      },
+      "gpt-5.6-terra": {
+        "chat": {
+          "status": "supported",
+          "method": "chat_json_schema",
+          "source": "https://developers.openai.com/api/docs/guides/structured-outputs",
+          "verified": "2026-12-28"
+        },
+        "batch_chat": {
+          "status": "supported",
+          "method": "chat_json_schema",
+          "source": "https://developers.openai.com/api/docs/guides/structured-outputs",
+          "verified": "2026-12-28"
+        }
+      },
+      "gemini-3.8-flash-lite-tts": {
+        "_model": {
+          "status": "not_text_model",
+          "source": "https://aistudio.google.com/docs/models/gemini-3.8-flash-lite-tts",
+          "verified": "2026-12-28"
+        }
+      },
+      "grok-4.20-0309-non-reasoning": {
+        "chat": {
+          "status": "supported",
+          "method": "chat_json_schema",
+          "source": "https://docs.grok.com/developers/structured-outputs",
+          "verified": "2026-12-28",
+          "fallback_method": "chat_json_object"
+        },
+        "batch_chat": {
+          "status": "supported",
+          "method": "chat_json_schema",
+          "source": "https://docs.grok.com/developers/structured-outputs",
+          "verified": "2026-12-28",
+          "fallback_method": "chat_json_object"
+        }
+      },
+      "gpt-image-2.5-flare": {
+        "_model": {
+          "status": "not_text_model",
+          "source": "https://developers.openai.com/api/docs/models/gpt-image-2.5-flare.md",
+          "verified": "2026-12-28"
+        }
+      },
+      "lyria-3-pro-preview": {
+        "_model": {
+          "status": "not_text_model",
+          "source": "https://aistudio.google.com/docs/models/lyria-3-pro-preview",
+          "verified": "2026-12-28"
+        }
+      },
+      "grok-imagine-image-2.0": {
+        "_model": {
+          "status": "not_text_model",
+          "source": "https://docs.grok.com/developers/models/grok-imagine-image-2.0",
+          "verified": "2026-12-28"
+        }
+      },
+      "gpt-realtime-1.5": {
+        "_model": {
+          "status": "not_text_model",
+          "source": "https://developers.openai.com/api/docs/models/gpt-realtime-1.5.md",
+          "verified": "2026-12-28"
+        }
+      },
+      "glm-5-turbo": {
+        "chat": {
+          "status": "not_supported",
+          "method": "prompt_checked",
+          "source": "https://docs.z.ai/guides/llm/glm-5-turbo",
+          "verified": "2026-12-28"
+        },
+        "batch_chat": {
+          "status": "not_supported",
+          "method": "prompt_checked",
+          "source": "https://docs.z.ai/guides/llm/glm-5-turbo",
+          "verified": "2026-12-28"
+        }
+      },
+      "gemini-embedding-2-preview": {
+        "_model": {
+          "status": "not_text_model",
+          "source": "https://aistudio.google.com/docs/models/gemini-embedding-2-preview",
+          "verified": "2026-12-28"
+        }
+      },
+      "gemini-omni-1.1-flash": {
+        "_model": {
+          "status": "not_text_model",
+          "source": "https://aistudio.google.com/docs/models/gemini-omni-1.2-flash",
+          "verified": "2026-12-28"
+        }
+      },
+      "gpt-6.3-astra-healthcare": {
+        "chat": {
+          "status": "not_stated",
+          "method": "prompt_checked",
+          "source": "https://developers.openai.com/api/docs/models",
+          "verified": "2026-12-28"
+        },
+        "batch_chat": {
+          "status": "not_stated",
+          "method": "prompt_checked",
+          "source": "https://developers.openai.com/api/docs/models",
+          "verified": "2026-12-28"
+        }
+      },
+      "lyria-3.5": {
+        "_model": {
+          "status": "not_text_model",
+          "source": "https://aistudio.google.com/docs/models/lyria-3.5",
+          "verified": "2026-12-28"
+        }
+      },
+      "gemini-embedding-2": {
+        "_model": {
+          "status": "not_text_model",
+          "source": "https://aistudio.google.com/docs/models/gemini-embedding-2",
+          "verified": "2026-12-28"
+        }
+      },
+      "gemini-3.1-flash-tts-preview": {
+        "_model": {
+          "status": "not_text_model",
+          "source": "https://aistudio.google.com/docs/models/gemini-3.1-flash-tts-preview",
+          "verified": "2026-12-28"
+        }
+      },
+      "gemini-flash-latest": {
+        "chat": {
+          "status": "not_stated",
+          "method": "prompt_checked",
+          "source": "https://aistudio.google.com/docs/models#latest",
+          "verified": "2026-12-28"
+        },
+        "batch_chat": {
+          "status": "not_stated",
+          "method": "prompt_checked",
+          "source": "https://aistudio.google.com/docs/models#latest",
+          "verified": "2026-12-28"
+        }
+      },
+      "gemini-3.5-flash": {
+        "chat": {
+          "status": "supported",
+          "method": "chat_json_schema",
+          "source": "https://aistudio.google.com/docs/openai",
+          "verified": "2026-12-28",
+          "fallback_method": "chat_json_object"
+        },
+        "batch_chat": {
+          "status": "supported",
+          "method": "chat_json_schema",
+          "source": "https://aistudio.google.com/docs/openai",
+          "verified": "2026-12-28",
+          "fallback_method": "chat_json_object"
+        }
+      },
+      "gemini-2.5-flash-image": {
+        "_model": {
+          "status": "not_text_model",
+          "source": "https://aistudio.google.com/docs/models/gemini-2.5-flash-image",
+          "verified": "2026-12-28"
+        }
+      },
+      "gemini-robotics-er-2-preview": {
+        "chat": {
+          "status": "supported",
+          "method": "chat_json_schema",
+          "source": "https://aistudio.google.com/docs/openai",
+          "verified": "2026-12-28",
+          "fallback_method": "chat_json_object"
+        },
+        "batch_chat": {
+          "status": "supported",
+          "method": "chat_json_schema",
+          "source": "https://aistudio.google.com/docs/openai",
+          "verified": "2026-12-28",
+          "fallback_method": "chat_json_object"
+        }
+      },
+      "kimi-k2.7-code-highspeed": {
+        "chat": {
+          "status": "supported",
+          "method": "chat_json_schema",
+          "source": "https://platform.kimi.ai/docs/api/chat.md",
+          "verified": "2026-12-28",
+          "fallback_method": "chat_json_object"
+        },
+        "batch_chat": {
+          "status": "supported",
+          "method": "chat_json_schema",
+          "source": "https://platform.kimi.ai/docs/api/chat.md",
+          "verified": "2026-12-28",
+          "fallback_method": "chat_json_object"
+        }
+      },
+      "gemini-live-1": {
+        "_model": {
+          "status": "not_text_model",
+          "source": "https://aistudio.google.com/docs/models/gemini-live-1",
+          "verified": "2026-12-28"
+        }
+      },
+      "gpt-4.1": {
+        "chat": {
+          "status": "supported",
+          "method": "chat_json_schema",
+          "source": "https://developers.openai.com/api/docs/guides/structured-outputs",
+          "verified": "2026-12-28"
+        },
+        "batch_chat": {
+          "status": "supported",
+          "method": "chat_json_schema",
+          "source": "https://developers.openai.com/api/docs/guides/structured-outputs",
+          "verified": "2026-12-28"
+        }
+      },
+      "gemini-2.5-computer-use-preview-10-2025": {
+        "chat": {
+          "status": "not_stated",
+          "method": "prompt_checked",
+          "source": "https://aistudio.google.com/docs/models/gemini-2.5-computer-use-preview-10-2025",
+          "verified": "2026-12-28"
+        },
+        "batch_chat": {
+          "status": "not_stated",
+          "method": "prompt_checked",
+          "source": "https://aistudio.google.com/docs/models/gemini-2.5-computer-use-preview-10-2025",
+          "verified": "2026-12-28"
+        }
+      },
+      "gpt-6-luna-healthcare": {
+        "chat": {
+          "status": "not_stated",
+          "method": "prompt_checked",
+          "source": "https://developers.openai.com/api/docs/models",
+          "verified": "2026-12-28"
+        },
+        "batch_chat": {
+          "status": "not_stated",
+          "method": "prompt_checked",
+          "source": "https://developers.openai.com/api/docs/models",
+          "verified": "2026-12-28"
+        }
+      },
+      "gemini-3.8-live": {
+        "_model": {
+          "status": "not_text_model",
+          "source": "https://aistudio.google.com/docs/models/gemini-3.8-live",
+          "verified": "2026-12-28"
+        }
+      },
+      "gemini-3.5-live-translate-preview": {
+        "_model": {
+          "status": "not_text_model",
+          "source": "https://aistudio.google.com/docs/models/gemini-3.5-live-translate-preview",
+          "verified": "2026-12-28"
+        }
+      },
+      "gpt-transcribe": {
+        "_model": {
+          "status": "not_text_model",
+          "source": "https://developers.openai.com/api/docs/models/gpt-transcribe.md",
+          "verified": "2026-12-28"
+        }
+      },
+      "kimi-k2.7-code": {
+        "chat": {
+          "status": "supported",
+          "method": "chat_json_schema",
+          "source": "https://platform.kimi.ai/docs/api/chat.md",
+          "verified": "2026-12-28",
+          "fallback_method": "chat_json_object"
+        },
+        "batch_chat": {
+          "status": "supported",
+          "method": "chat_json_schema",
+          "source": "https://platform.kimi.ai/docs/api/chat.md",
+          "verified": "2026-12-28",
+          "fallback_method": "chat_json_object"
+        }
+      },
+      "gemini-3.1-flash-live-preview": {
+        "_model": {
+          "status": "not_text_model",
+          "source": "https://aistudio.google.com/docs/models/gemini-3.1-flash-live-preview",
+          "verified": "2026-12-28"
+        }
+      },
+      "gemini-2.5-flash-preview-tts": {
+        "_model": {
+          "status": "not_text_model",
+          "source": "https://aistudio.google.com/docs/models/gemini-2.5-flash-preview-tts",
+          "verified": "2026-12-28"
+        }
+      },
+      "gpt-realtime-2.1": {
+        "_model": {
+          "status": "not_text_model",
+          "source": "https://developers.openai.com/api/docs/models/gpt-realtime-2.1.md",
+          "verified": "2026-12-28"
+        }
+      },
+      "gemini-3.1-flash-lite-preview": {
+        "chat": {
+          "status": "supported",
+          "method": "chat_json_schema",
+          "source": "https://aistudio.google.com/docs/openai",
+          "verified": "2026-12-28",
+          "fallback_method": "chat_json_object"
+        },
+        "batch_chat": {
+          "status": "supported",
+          "method": "chat_json_schema",
+          "source": "https://aistudio.google.com/docs/openai",
+          "verified": "2026-12-28",
+          "fallback_method": "chat_json_object"
+        }
+      },
+      "gemini-3.5-flash-lite": {
+        "chat": {
+          "status": "supported",
+          "method": "chat_json_schema",
+          "source": "https://aistudio.google.com/docs/openai",
+          "verified": "2026-12-28",
+          "fallback_method": "chat_json_object"
+        },
+        "batch_chat": {
+          "status": "supported",
+          "method": "chat_json_schema",
+          "source": "https://aistudio.google.com/docs/openai",
+          "verified": "2026-12-28",
+          "fallback_method": "chat_json_object"
+        }
+      },
+      "gemini-omni-1.2-flash": {
+        "_model": {
+          "status": "not_text_model",
+          "source": "https://aistudio.google.com/docs/models/gemini-omni-1.2-flash",
+          "verified": "2026-12-28"
+        }
+      },
+      "gpt-live-1": {
+        "_model": {
+          "status": "not_text_model",
+          "source": "https://developers.openai.com/api/docs/models/gpt-live-1.md",
+          "verified": "2026-12-28"
+        }
+      },
+      "gemini-3.5-transcribe-live": {
+        "_model": {
+          "status": "not_text_model",
+          "source": "https://aistudio.google.com/docs/models/gemini-3.5-transcribe#pricing-gemini-3-5-transcribe-live",
+          "verified": "2026-12-28"
+        }
+      },
+      "gemini-3.1-flash-lite": {
+        "chat": {
+          "status": "supported",
+          "method": "chat_json_schema",
+          "source": "https://aistudio.google.com/docs/openai",
+          "verified": "2026-12-28",
+          "fallback_method": "chat_json_object"
+        },
+        "batch_chat": {
+          "status": "supported",
+          "method": "chat_json_schema",
+          "source": "https://aistudio.google.com/docs/openai",
+          "verified": "2026-12-28",
+          "fallback_method": "chat_json_object"
+        }
+      },
+      "lyria-4": {
+        "_model": {
+          "status": "not_text_model",
+          "source": "https://aistudio.google.com/docs/models/lyria-4",
+          "verified": "2026-12-28"
+        }
+      },
+      "tts-1": {
+        "_model": {
+          "status": "not_text_model",
+          "source": "https://developers.openai.com/api/docs/models/tts-1.md",
+          "verified": "2026-12-28"
+        }
+      },
+      "gemini-3.8-live-extended-thinking": {
+        "_model": {
+          "status": "not_text_model",
+          "source": "https://aistudio.google.com/docs/models/gemini-3.8-live-extended-thinking",
+          "verified": "2026-12-28"
+        }
+      },
+      "gemini-2.5-pro-preview-tts": {
+        "_model": {
+          "status": "not_text_model",
+          "source": "https://aistudio.google.com/docs/models/gemini-2.5-pro-preview-tts",
+          "verified": "2026-12-28"
+        }
+      },
+      "gpt-4o-transcribe": {
+        "_model": {
+          "status": "not_text_model",
+          "source": "https://developers.openai.com/api/docs/models/gpt-4o-transcribe.md",
+          "verified": "2026-12-28"
+        }
+      },
+      "gpt-realtime-whisper": {
+        "_model": {
+          "status": "not_text_model",
+          "source": "https://developers.openai.com/api/docs/models/gpt-realtime-whisper.md",
+          "verified": "2026-12-28"
+        }
+      },
+      "gpt-5.1": {
+        "chat": {
+          "status": "supported",
+          "method": "chat_json_schema",
+          "source": "https://developers.openai.com/api/docs/guides/structured-outputs",
+          "verified": "2026-12-28"
+        },
+        "batch_chat": {
+          "status": "supported",
+          "method": "chat_json_schema",
+          "source": "https://developers.openai.com/api/docs/guides/structured-outputs",
+          "verified": "2026-12-28"
+        }
+      },
+      "grok-4.20-0309-reasoning": {
+        "chat": {
+          "status": "supported",
+          "method": "chat_json_schema",
+          "source": "https://docs.grok.com/developers/structured-outputs",
+          "verified": "2026-12-28",
+          "fallback_method": "chat_json_object"
+        },
+        "batch_chat": {
+          "status": "supported",
+          "method": "chat_json_schema",
+          "source": "https://docs.grok.com/developers/structured-outputs",
+          "verified": "2026-12-28",
+          "fallback_method": "chat_json_object"
+        }
+      },
+      "gemini-2.5-flash-native-audio-preview-12-2025": {
+        "_model": {
+          "status": "not_text_model",
+          "source": "https://aistudio.google.com/docs/models/gemini-2.5-flash-native-audio-preview-12-2025",
+          "verified": "2026-12-28"
+        }
+      },
+      "gpt-audio-mini": {
+        "_model": {
+          "status": "not_text_model",
+          "source": "https://developers.openai.com/api/docs/models/gpt-audio-mini.md",
+          "verified": "2026-12-28"
+        }
+      },
+      "gpt-5-search-api": {
+        "chat": {
+          "status": "not_supported",
+          "method": "prompt_checked",
+          "source": "https://developers.openai.com/api/docs/guides/tools-web-search.md",
+          "verified": "2026-12-28"
+        },
+        "batch_chat": {
+          "status": "not_supported",
+          "method": "prompt_checked",
+          "source": "https://developers.openai.com/api/docs/guides/tools-web-search.md",
+          "verified": "2026-12-28"
+        }
+      },
+      "gemma-4-26b-a4b-it": {
+        "chat": {
+          "status": "not_stated",
+          "method": "prompt_checked",
+          "source": "https://aistudio.google.com/docs/pricing#gemma-4",
+          "verified": "2026-12-28"
+        },
+        "batch_chat": {
+          "status": "not_stated",
+          "method": "prompt_checked",
+          "source": "https://aistudio.google.com/docs/pricing#gemma-4",
+          "verified": "2026-12-28"
+        }
+      },
+      "gpt-live-1.1": {
+        "_model": {
+          "status": "not_text_model",
+          "source": "https://developers.openai.com/api/docs/models/gpt-live-1.1.md",
+          "verified": "2026-12-28"
+        }
+      },
+      "gemini-2.5-flash-lite": {
+        "chat": {
+          "status": "supported",
+          "method": "chat_json_schema",
+          "source": "https://aistudio.google.com/docs/openai",
+          "verified": "2026-12-28",
+          "fallback_method": "chat_json_object"
+        },
+        "batch_chat": {
+          "status": "supported",
+          "method": "chat_json_schema",
+          "source": "https://aistudio.google.com/docs/openai",
+          "verified": "2026-12-28",
+          "fallback_method": "chat_json_object"
+        }
+      },
+      "gpt-realtime-mini": {
+        "_model": {
+          "status": "not_text_model",
+          "source": "https://developers.openai.com/api/docs/models/gpt-realtime-mini.md",
+          "verified": "2026-12-28"
+        }
+      },
+      "grok-imagine-video": {
+        "_model": {
+          "status": "not_text_model",
+          "source": "https://docs.grok.com/developers/models/grok-imagine-video",
+          "verified": "2026-12-28"
+        }
+      },
+      "text-embedding-3-small": {
+        "_model": {
+          "status": "not_text_model",
+          "source": "https://developers.openai.com/api/docs/models/text-embedding-3-small.md",
+          "verified": "2026-12-28"
+        }
+      },
+      "gemini-robotics-er-2-streaming-preview": {
+        "_model": {
+          "status": "not_text_model",
+          "source": "https://aistudio.google.com/docs/models/gemini-robotics-er-2-streaming-preview",
+          "verified": "2026-12-28"
+        }
+      },
+      "gemini-3.1-pro-preview-customtools": {
+        "chat": {
+          "status": "not_stated",
+          "method": "prompt_checked",
+          "source": "https://aistudio.google.com/docs/models/gemini-3.1-pro-preview#gemini-31-pro-preview-customtools",
+          "verified": "2026-12-28"
+        },
+        "batch_chat": {
+          "status": "not_stated",
+          "method": "prompt_checked",
+          "source": "https://aistudio.google.com/docs/models/gemini-3.1-pro-preview#gemini-31-pro-preview-customtools",
+          "verified": "2026-12-28"
+        }
+      },
+      "gemini-transcribe-1": {
+        "_model": {
+          "status": "not_text_model",
+          "source": "https://aistudio.google.com/docs/models/gemini-transcribe-1",
+          "verified": "2026-12-28"
+        }
+      },
+      "gemini-transcribe-live-1": {
+        "_model": {
+          "status": "not_text_model",
+          "source": "https://aistudio.google.com/docs/models/gemini-transcribe-live-1",
+          "verified": "2026-12-28"
+        }
+      },
+      "gemma-4-31b-it": {
+        "chat": {
+          "status": "not_stated",
+          "method": "prompt_checked",
+          "source": "https://aistudio.google.com/docs/pricing#gemma-4",
+          "verified": "2026-12-28"
+        },
+        "batch_chat": {
+          "status": "not_stated",
+          "method": "prompt_checked",
+          "source": "https://aistudio.google.com/docs/pricing#gemma-4",
+          "verified": "2026-12-28"
+        }
+      },
+      "gpt-4o-mini-tts": {
+        "_model": {
+          "status": "not_text_model",
+          "source": "https://developers.openai.com/api/docs/models/gpt-4o-mini-tts.md",
+          "verified": "2026-12-28"
+        }
+      },
+      "kimi-k2.6": {
+        "chat": {
+          "status": "supported",
+          "method": "chat_json_schema",
+          "source": "https://platform.kimi.ai/docs/api/chat.md",
+          "verified": "2026-12-28",
+          "fallback_method": "chat_json_object"
+        },
+        "batch_chat": {
+          "status": "supported",
+          "method": "chat_json_schema",
+          "source": "https://platform.kimi.ai/docs/api/chat.md",
+          "verified": "2026-12-28",
+          "fallback_method": "chat_json_object"
+        }
+      },
+      "grok-4.20-multi-agent-0309": {
+        "chat": {
+          "status": "not_stated",
+          "method": "prompt_checked",
+          "source": "https://docs.grok.com/developers/models/grok-4.20-multi-agent-0309.md",
+          "verified": "2026-12-28"
+        },
+        "batch_chat": {
+          "status": "not_stated",
+          "method": "prompt_checked",
+          "source": "https://docs.grok.com/developers/models/grok-4.20-multi-agent-0309.md",
+          "verified": "2026-12-28"
+        }
+      },
+      "gemini-3-pro-image": {
+        "_model": {
+          "status": "not_text_model",
+          "source": "https://aistudio.google.com/docs/models/gemini-3-pro-image",
+          "verified": "2026-12-28"
+        }
+      },
+      "gemini-nano-banana-3": {
+        "_model": {
+          "status": "not_text_model",
+          "source": "https://aistudio.google.com/docs/models/gemini-nano-banana-3",
+          "verified": "2026-12-28"
+        }
+      },
+      "gemini-4-live": {
+        "_model": {
+          "status": "not_text_model",
+          "source": "https://aistudio.google.com/docs/models/gemini-4-live",
+          "verified": "2026-12-28"
+        }
+      },
+      "deep-research-preview-04-2026": {
+        "chat": {
+          "status": "not_stated",
+          "method": "prompt_checked",
+          "source": "https://aistudio.google.com/docs/models/deep-research-preview-04-2026",
+          "verified": "2026-12-28"
+        },
+        "batch_chat": {
+          "status": "not_stated",
+          "method": "prompt_checked",
+          "source": "https://aistudio.google.com/docs/models/deep-research-preview-04-2026",
+          "verified": "2026-12-28"
+        }
+      },
+      "gpt-6.1-sol-healthcare": {
+        "chat": {
+          "status": "not_stated",
+          "method": "prompt_checked",
+          "source": "https://developers.openai.com/api/docs/models",
+          "verified": "2026-12-28"
+        },
+        "batch_chat": {
+          "status": "not_stated",
+          "method": "prompt_checked",
+          "source": "https://developers.openai.com/api/docs/models",
+          "verified": "2026-12-28"
+        }
+      },
+      "gpt-live-transcribe": {
+        "_model": {
+          "status": "not_text_model",
+          "source": "https://developers.openai.com/api/docs/models/gpt-live-transcribe.md",
+          "verified": "2026-12-28"
+        }
+      },
+      "gemini-4-argon": {
+        "chat": {
+          "status": "not_stated",
+          "method": "prompt_checked",
+          "source": "https://aistudio.google.com/docs/models/gemini-4-argon",
+          "verified": "2026-12-28"
+        },
+        "batch_chat": {
+          "status": "not_stated",
+          "method": "prompt_checked",
+          "source": "https://aistudio.google.com/docs/models/gemini-4-argon",
+          "verified": "2026-12-28"
+        }
+      },
+      "text-embedding-3-large": {
+        "_model": {
+          "status": "not_text_model",
+          "source": "https://developers.openai.com/api/docs/models/text-embedding-3-large.md",
+          "verified": "2026-12-28"
+        }
+      },
+      "lyria-3-clip-preview": {
+        "_model": {
+          "status": "not_text_model",
+          "source": "https://aistudio.google.com/docs/models/lyria-3-clip-preview",
+          "verified": "2026-12-28"
+        }
+      },
+      "whisper-1": {
+        "_model": {
+          "status": "not_text_model",
+          "source": "https://developers.openai.com/api/docs/models/whisper-1.md",
+          "verified": "2026-12-28"
+        }
+      },
+      "grok-imagine-image": {
+        "_model": {
+          "status": "not_text_model",
+          "source": "https://docs.grok.com/developers/models/grok-imagine-image",
+          "verified": "2026-12-28"
+        }
+      },
+      "gpt-6.1-terra": {
+        "chat": {
+          "status": "supported",
+          "method": "chat_json_schema",
+          "source": "https://developers.openai.com/api/docs/guides/structured-outputs",
+          "verified": "2026-12-28"
+        },
+        "batch_chat": {
+          "status": "supported",
+          "method": "chat_json_schema",
+          "source": "https://developers.openai.com/api/docs/guides/structured-outputs",
+          "verified": "2026-12-28"
+        }
+      },
+      "deep-research-max-preview-04-2026": {
+        "chat": {
+          "status": "not_stated",
+          "method": "prompt_checked",
+          "source": "https://aistudio.google.com/docs/models/deep-research-max-preview-04-2026",
+          "verified": "2026-12-28"
+        },
+        "batch_chat": {
+          "status": "not_stated",
+          "method": "prompt_checked",
+          "source": "https://aistudio.google.com/docs/models/deep-research-max-preview-04-2026",
+          "verified": "2026-12-28"
+        }
+      },
+      "gemini-3.8-flash-tts": {
+        "_model": {
+          "status": "not_text_model",
+          "source": "https://aistudio.google.com/docs/models/gemini-3.8-flash-tts",
+          "verified": "2026-12-28"
+        }
+      },
+      "gpt-5.3-codex": {
+        "chat": {
+          "status": "not_stated",
+          "method": "prompt_checked",
+          "source": "https://developers.openai.com/api/docs/models/gpt-5.3-codex.md",
+          "verified": "2026-12-28"
+        },
+        "batch_chat": {
+          "status": "not_stated",
+          "method": "prompt_checked",
+          "source": "https://developers.openai.com/api/docs/models/gpt-5.3-codex.md",
+          "verified": "2026-12-28"
+        }
+      },
+      "chat-latest": {
+        "chat": {
+          "status": "not_stated",
+          "method": "prompt_checked",
+          "source": "https://developers.openai.com/api/docs/models/chat-latest.md",
+          "verified": "2026-12-28"
+        },
+        "batch_chat": {
+          "status": "not_stated",
+          "method": "prompt_checked",
+          "source": "https://developers.openai.com/api/docs/models/chat-latest.md",
+          "verified": "2026-12-28"
+        }
+      },
+      "gpt-realtime": {
+        "_model": {
+          "status": "not_text_model",
+          "source": "https://developers.openai.com/api/docs/models/gpt-realtime.md",
+          "verified": "2026-12-28"
+        }
+      },
+      "gpt-image-2": {
+        "_model": {
+          "status": "not_text_model",
+          "source": "https://developers.openai.com/api/docs/models/gpt-image-2.md",
+          "verified": "2026-12-28"
+        }
+      },
+      "voyage-3.5": {
+        "_model": {
+          "status": "not_text_model",
+          "source": "https://docs.voyageai.com/docs/pricing",
+          "verified": "2026-12-28"
+        }
+      },
+      "glm-5.3-flashx-legal": {
+        "chat": {
+          "status": "not_stated",
+          "method": "prompt_checked",
+          "source": "https://docs.z.ai/guides/vlm/glm-5.3-flash",
+          "verified": "2026-12-28"
+        },
+        "batch_chat": {
+          "status": "not_stated",
+          "method": "prompt_checked",
+          "source": "https://docs.z.ai/guides/vlm/glm-5.3-flash",
+          "verified": "2026-12-28"
+        }
+      },
+      "gpt-6.2-sol-healthcare": {
+        "chat": {
+          "status": "not_stated",
+          "method": "prompt_checked",
+          "source": "https://developers.openai.com/api/docs/models",
+          "verified": "2026-12-28"
+        },
+        "batch_chat": {
+          "status": "not_stated",
+          "method": "prompt_checked",
+          "source": "https://developers.openai.com/api/docs/models",
+          "verified": "2026-12-28"
+        }
+      },
+      "gpt-live-1.2": {
+        "_model": {
+          "status": "not_text_model",
+          "source": "https://developers.openai.com/api/docs/models/gpt-live-1.2.md",
+          "verified": "2026-12-28"
+        }
+      },
+      "kimi-k3.1-pro-highspeed": {
+        "chat": {
+          "status": "supported",
+          "method": "chat_json_schema",
+          "source": "https://platform.kimi.ai/docs/api/chat.md",
+          "verified": "2026-12-28",
+          "fallback_method": "chat_json_object"
+        },
+        "batch_chat": {
+          "status": "supported",
+          "method": "chat_json_schema",
+          "source": "https://platform.kimi.ai/docs/api/chat.md",
+          "verified": "2026-12-28",
+          "fallback_method": "chat_json_object"
+        }
+      },
+      "kimi-k3.1-pro": {
+        "chat": {
+          "status": "supported",
+          "method": "chat_json_schema",
+          "source": "https://platform.kimi.ai/docs/api/chat.md",
+          "verified": "2026-12-28",
+          "fallback_method": "chat_json_object"
+        },
+        "batch_chat": {
+          "status": "supported",
+          "method": "chat_json_schema",
+          "source": "https://platform.kimi.ai/docs/api/chat.md",
+          "verified": "2026-12-28",
+          "fallback_method": "chat_json_object"
+        }
+      },
+      "gpt-image-2.6-sunburst": {
+        "_model": {
+          "status": "not_text_model",
+          "source": "https://developers.openai.com/api/docs/models/gpt-image-2.6-sunburst.md",
+          "verified": "2026-12-28"
+        }
+      },
+      "gpt-4o-transcribe-diarize": {
+        "_model": {
+          "status": "not_text_model",
+          "source": "https://developers.openai.com/api/docs/models/gpt-4o-transcribe-diarize.md",
+          "verified": "2026-12-28"
+        }
+      },
+      "tts-1-hd": {
+        "_model": {
+          "status": "not_text_model",
+          "source": "https://developers.openai.com/api/docs/models/tts-1-hd.md",
+          "verified": "2026-12-28"
+        }
+      },
+      "grok-4.3": {
+        "chat": {
+          "status": "supported",
+          "method": "chat_json_schema",
+          "source": "https://docs.grok.com/developers/structured-outputs",
+          "verified": "2026-12-28",
+          "fallback_method": "chat_json_object"
+        },
+        "batch_chat": {
+          "status": "supported",
+          "method": "chat_json_schema",
+          "source": "https://docs.grok.com/developers/structured-outputs",
+          "verified": "2026-12-28",
+          "fallback_method": "chat_json_object"
+        }
+      },
+      "gemini-nano-banana-2.1": {
+        "_model": {
+          "status": "not_text_model",
+          "source": "https://aistudio.google.com/docs/models/gemini-nano-banana-2.1",
+          "verified": "2026-12-28"
+        }
+      },
+      "gpt-realtime-2": {
+        "_model": {
+          "status": "not_text_model",
+          "source": "https://developers.openai.com/api/docs/models/gpt-realtime-2.md",
+          "verified": "2026-12-28"
+        }
+      },
+      "tts-1-hd-1106": {
+        "_model": {
+          "status": "not_text_model",
+          "source": "https://developers.openai.com/api/docs/models/tts-1-hd-1106.md",
+          "verified": "2026-12-28"
+        }
+      },
+      "tts-1-1106": {
+        "_model": {
+          "status": "not_text_model",
+          "source": "https://developers.openai.com/api/docs/models/tts-1-1106.md",
+          "verified": "2026-12-28"
+        }
+      },
+      "claude-haiku-4-5-20251001": {
+        "messages": {
+          "status": "supported",
+          "method": "anthropic_json_schema",
+          "source": "https://platform.claude.com/docs/en/build-with-claude/structured-outputs",
+          "verified": "2026-12-28"
+        },
+        "batch_messages": {
+          "status": "supported",
+          "method": "anthropic_json_schema",
+          "source": "https://platform.claude.com/docs/en/build-with-claude/structured-outputs",
+          "verified": "2026-12-28"
+        }
+      },
+      "gemini-live-duplex-1": {
+        "_model": {
+          "status": "not_text_model",
+          "source": "https://aistudio.google.com/docs/models/gemini-live-duplex-1",
+          "verified": "2026-12-28"
+        }
+      },
+      "gpt-5.2": {
+        "chat": {
+          "status": "supported",
+          "method": "chat_json_schema",
+          "source": "https://developers.openai.com/api/docs/guides/structured-outputs",
+          "verified": "2026-12-28"
+        },
+        "batch_chat": {
+          "status": "supported",
+          "method": "chat_json_schema",
+          "source": "https://developers.openai.com/api/docs/guides/structured-outputs",
+          "verified": "2026-12-28"
+        }
+      },
+      "gemini-decision-1": {
+        "_model": {
+          "status": "not_text_model",
+          "source": "https://aistudio.google.com/docs/models/gemini-decision-1",
+          "verified": "2026-12-28"
+        }
+      },
+      "gemini-omni-flash-preview": {
+        "_model": {
+          "status": "not_text_model",
+          "source": "https://aistudio.google.com/docs/models/gemini-omni-1.2-flash",
+          "verified": "2026-12-28"
+        }
+      },
+      "gemini-4-live-translate": {
+        "_model": {
+          "status": "not_text_model",
+          "source": "https://aistudio.google.com/docs/models/gemini-4-live-translate",
+          "verified": "2026-12-28"
+        }
+      },
+      "genie-4": {
+        "_model": {
+          "status": "not_text_model",
+          "source": "https://aistudio.google.com/docs/models/genie-4",
+          "verified": "2026-12-28"
+        }
+      },
+      "gpt-6.2-astra": {
+        "chat": {
+          "status": "supported",
+          "method": "chat_json_schema",
+          "source": "https://developers.openai.com/api/docs/guides/structured-outputs",
+          "verified": "2026-12-28"
+        },
+        "batch_chat": {
+          "status": "supported",
+          "method": "chat_json_schema",
+          "source": "https://developers.openai.com/api/docs/guides/structured-outputs",
+          "verified": "2026-12-28"
+        }
+      },
+      "claude-mythos-5-2": {
+        "messages": {
+          "status": "not_stated",
+          "method": "prompt_checked",
+          "source": "https://platform.claude.com/docs/en/models/overview",
+          "verified": "2026-12-28"
+        },
+        "batch_messages": {
+          "status": "not_stated",
+          "method": "prompt_checked",
+          "source": "https://platform.claude.com/docs/en/models/overview",
+          "verified": "2026-12-28"
+        }
+      },
+      "claude-mythos-5-1": {
+        "messages": {
+          "status": "not_stated",
+          "method": "prompt_checked",
+          "source": "https://platform.claude.com/docs/en/models/overview",
+          "verified": "2026-12-28"
+        },
+        "batch_messages": {
+          "status": "not_stated",
+          "method": "prompt_checked",
+          "source": "https://platform.claude.com/docs/en/models/overview",
+          "verified": "2026-12-28"
+        }
+      },
+      "claude-mythos-5": {
+        "messages": {
+          "status": "not_stated",
+          "method": "prompt_checked",
+          "source": "https://platform.claude.com/docs/en/models/overview",
+          "verified": "2026-12-28"
+        },
+        "batch_messages": {
+          "status": "not_stated",
+          "method": "prompt_checked",
+          "source": "https://platform.claude.com/docs/en/models/overview",
+          "verified": "2026-12-28"
+        }
+      },
+      "glm-4.5-x": {
+        "chat": {
+          "status": "not_supported",
+          "method": "prompt_checked",
+          "source": "https://docs.z.ai/guides/overview/pricing",
+          "verified": "2026-12-28"
+        },
+        "batch_chat": {
+          "status": "not_supported",
+          "method": "prompt_checked",
+          "source": "https://docs.z.ai/guides/overview/pricing",
+          "verified": "2026-12-28"
+        }
+      },
+      "glm-4.5-airx": {
+        "chat": {
+          "status": "not_supported",
+          "method": "prompt_checked",
+          "source": "https://docs.z.ai/guides/overview/pricing",
+          "verified": "2026-12-28"
+        },
+        "batch_chat": {
+          "status": "not_supported",
+          "method": "prompt_checked",
+          "source": "https://docs.z.ai/guides/overview/pricing",
+          "verified": "2026-12-28"
+        }
+      },
+      "glm-4-32b-0414-128k": {
+        "chat": {
+          "status": "not_supported",
+          "method": "prompt_checked",
+          "source": "https://docs.z.ai/guides/overview/pricing",
+          "verified": "2026-12-28"
+        },
+        "batch_chat": {
+          "status": "not_supported",
+          "method": "prompt_checked",
+          "source": "https://docs.z.ai/guides/overview/pricing",
+          "verified": "2026-12-28"
+        }
+      },
+      "glm-4.7-flash": {
+        "chat": {
+          "status": "not_supported",
+          "method": "prompt_checked",
+          "source": "https://docs.z.ai/guides/overview/pricing",
+          "verified": "2026-12-28"
+        },
+        "batch_chat": {
+          "status": "not_supported",
+          "method": "prompt_checked",
+          "source": "https://docs.z.ai/guides/overview/pricing",
+          "verified": "2026-12-28"
+        }
+      },
+      "glm-4.5-flash": {
+        "chat": {
+          "status": "not_supported",
+          "method": "prompt_checked",
+          "source": "https://docs.z.ai/guides/overview/pricing",
+          "verified": "2026-12-28"
+        },
+        "batch_chat": {
+          "status": "not_supported",
+          "method": "prompt_checked",
+          "source": "https://docs.z.ai/guides/overview/pricing",
+          "verified": "2026-12-28"
+        }
+      },
+      "glm-4.6v": {
+        "chat": {
+          "status": "not_supported",
+          "method": "prompt_checked",
+          "source": "https://docs.z.ai/guides/overview/pricing",
+          "verified": "2026-12-28"
+        },
+        "batch_chat": {
+          "status": "not_supported",
+          "method": "prompt_checked",
+          "source": "https://docs.z.ai/guides/overview/pricing",
+          "verified": "2026-12-28"
+        }
+      },
+      "glm-ocr": {
+        "chat": {
+          "status": "not_supported",
+          "method": "prompt_checked",
+          "source": "https://docs.z.ai/guides/overview/pricing",
+          "verified": "2026-12-28"
+        },
+        "batch_chat": {
+          "status": "not_supported",
+          "method": "prompt_checked",
+          "source": "https://docs.z.ai/guides/overview/pricing",
+          "verified": "2026-12-28"
+        }
+      },
+      "glm-4.6v-flashx": {
+        "chat": {
+          "status": "not_supported",
+          "method": "prompt_checked",
+          "source": "https://docs.z.ai/guides/overview/pricing",
+          "verified": "2026-12-28"
+        },
+        "batch_chat": {
+          "status": "not_supported",
+          "method": "prompt_checked",
+          "source": "https://docs.z.ai/guides/overview/pricing",
+          "verified": "2026-12-28"
+        }
+      },
+      "glm-4.5v": {
+        "chat": {
+          "status": "not_supported",
+          "method": "prompt_checked",
+          "source": "https://docs.z.ai/guides/overview/pricing",
+          "verified": "2026-12-28"
+        },
+        "batch_chat": {
+          "status": "not_supported",
+          "method": "prompt_checked",
+          "source": "https://docs.z.ai/guides/overview/pricing",
+          "verified": "2026-12-28"
+        }
+      },
+      "glm-4.6v-flash": {
+        "chat": {
+          "status": "not_supported",
+          "method": "prompt_checked",
+          "source": "https://docs.z.ai/guides/overview/pricing",
+          "verified": "2026-12-28"
+        },
+        "batch_chat": {
+          "status": "not_supported",
+          "method": "prompt_checked",
+          "source": "https://docs.z.ai/guides/overview/pricing",
+          "verified": "2026-12-28"
+        }
+      },
+      "voyage-4-large": {
+        "_model": {
+          "status": "not_text_model",
+          "source": "https://docs.voyageai.com/docs/pricing",
+          "verified": "2026-12-28"
+        }
+      },
+      "voyage-4": {
+        "_model": {
+          "status": "not_text_model",
+          "source": "https://docs.voyageai.com/docs/pricing",
+          "verified": "2026-12-28"
+        }
+      },
+      "voyage-4-lite": {
+        "_model": {
+          "status": "not_text_model",
+          "source": "https://docs.voyageai.com/docs/pricing",
+          "verified": "2026-12-28"
+        }
+      },
+      "voyage-context-4": {
+        "_model": {
+          "status": "not_text_model",
+          "source": "https://docs.voyageai.com/docs/pricing",
+          "verified": "2026-12-28"
+        }
+      },
+      "voyage-code-4": {
+        "_model": {
+          "status": "not_text_model",
+          "source": "https://docs.voyageai.com/docs/pricing",
+          "verified": "2026-12-28"
+        }
+      },
+      "voyage-finance-2": {
+        "_model": {
+          "status": "not_text_model",
+          "source": "https://docs.voyageai.com/docs/pricing",
+          "verified": "2026-12-28"
+        }
+      },
+      "voyage-law-2": {
+        "_model": {
+          "status": "not_text_model",
+          "source": "https://docs.voyageai.com/docs/pricing",
+          "verified": "2026-12-28"
+        }
+      },
+      "voyage-multimodal-3.5": {
+        "_model": {
+          "status": "not_text_model",
+          "source": "https://docs.voyageai.com/docs/pricing",
+          "verified": "2026-12-28"
+        }
+      },
+      "voyage-multimodal-3": {
+        "_model": {
+          "status": "not_text_model",
+          "source": "https://docs.voyageai.com/docs/pricing",
+          "verified": "2026-12-28"
+        }
+      },
+      "rerank-3": {
+        "_model": {
+          "status": "not_text_model",
+          "source": "https://docs.voyageai.com/docs/pricing",
+          "verified": "2026-12-28"
+        }
+      },
+      "rerank-3-lite": {
+        "_model": {
+          "status": "not_text_model",
+          "source": "https://docs.voyageai.com/docs/pricing",
+          "verified": "2026-12-28"
+        }
+      },
+      "voyage-context-3": {
+        "_model": {
+          "status": "not_text_model",
+          "source": "https://docs.voyageai.com/docs/pricing",
+          "verified": "2026-12-28"
+        }
+      },
+      "voyage-code-3": {
+        "_model": {
+          "status": "not_text_model",
+          "source": "https://docs.voyageai.com/docs/pricing",
+          "verified": "2026-12-28"
+        }
+      },
+      "voyage-3-large": {
+        "_model": {
+          "status": "not_text_model",
+          "source": "https://docs.voyageai.com/docs/pricing",
+          "verified": "2026-12-28"
+        }
+      },
+      "voyage-3.5-lite": {
+        "_model": {
+          "status": "not_text_model",
+          "source": "https://docs.voyageai.com/docs/pricing",
+          "verified": "2026-12-28"
+        }
+      },
+      "voyage-multilingual-2": {
+        "_model": {
+          "status": "not_text_model",
+          "source": "https://docs.voyageai.com/docs/pricing",
+          "verified": "2026-12-28"
+        }
+      },
+      "voyage-large-2-instruct": {
+        "_model": {
+          "status": "not_text_model",
+          "source": "https://docs.voyageai.com/docs/pricing",
+          "verified": "2026-12-28"
+        }
+      },
+      "voyage-large-2": {
+        "_model": {
+          "status": "not_text_model",
+          "source": "https://docs.voyageai.com/docs/pricing",
+          "verified": "2026-12-28"
+        }
+      },
+      "voyage-01": {
+        "_model": {
+          "status": "not_text_model",
+          "source": "https://docs.voyageai.com/docs/pricing",
+          "verified": "2026-12-28"
+        }
+      },
+      "voyage-lite-01": {
+        "_model": {
+          "status": "not_text_model",
+          "source": "https://docs.voyageai.com/docs/pricing",
+          "verified": "2026-12-28"
+        }
+      },
+      "voyage-lite-01-instruct": {
+        "_model": {
+          "status": "not_text_model",
+          "source": "https://docs.voyageai.com/docs/pricing",
+          "verified": "2026-12-28"
+        }
+      },
+      "voyage-02": {
+        "_model": {
+          "status": "not_text_model",
+          "source": "https://docs.voyageai.com/docs/pricing",
+          "verified": "2026-12-28"
+        }
+      },
+      "voyage-lite-02-instruct": {
+        "_model": {
+          "status": "not_text_model",
+          "source": "https://docs.voyageai.com/docs/pricing",
+          "verified": "2026-12-28"
+        }
+      },
+      "voyage-2": {
+        "_model": {
+          "status": "not_text_model",
+          "source": "https://docs.voyageai.com/docs/pricing",
+          "verified": "2026-12-28"
+        }
+      },
+      "voyage-3": {
+        "_model": {
+          "status": "not_text_model",
+          "source": "https://docs.voyageai.com/docs/pricing",
+          "verified": "2026-12-28"
+        }
+      },
+      "rerank-1": {
+        "_model": {
+          "status": "not_text_model",
+          "source": "https://docs.voyageai.com/docs/pricing",
+          "verified": "2026-12-28"
+        }
+      },
+      "rerank-2": {
+        "_model": {
+          "status": "not_text_model",
+          "source": "https://docs.voyageai.com/docs/pricing",
+          "verified": "2026-12-28"
+        }
+      },
+      "rerank-2.5": {
+        "_model": {
+          "status": "not_text_model",
+          "source": "https://docs.voyageai.com/docs/pricing",
+          "verified": "2026-12-28"
+        }
+      },
+      "voyage-3-lite": {
+        "_model": {
+          "status": "not_text_model",
+          "source": "https://docs.voyageai.com/docs/pricing",
+          "verified": "2026-12-28"
+        }
+      },
+      "rerank-lite-1": {
+        "_model": {
+          "status": "not_text_model",
+          "source": "https://docs.voyageai.com/docs/pricing",
+          "verified": "2026-12-28"
+        }
+      },
+      "rerank-2-lite": {
+        "_model": {
+          "status": "not_text_model",
+          "source": "https://docs.voyageai.com/docs/pricing",
+          "verified": "2026-12-28"
+        }
+      },
+      "rerank-2.5-lite": {
+        "_model": {
+          "status": "not_text_model",
+          "source": "https://docs.voyageai.com/docs/pricing",
+          "verified": "2026-12-28"
+        }
+      },
+      "qwen-plus-latest": {
+        "chat": {
+          "status": "supported",
+          "method": "chat_json_object",
+          "source": "https://help.aliyun.com/en/model-studio/qwen-structured-output",
+          "verified": "2026-12-28",
+          "condition": "non-thinking mode"
+        },
+        "batch_chat": {
+          "status": "supported",
+          "method": "chat_json_object",
+          "source": "https://help.aliyun.com/en/model-studio/qwen-structured-output",
+          "verified": "2026-12-28",
+          "condition": "non-thinking mode"
+        }
+      },
+      "qwen-plus-2025-12-01": {
+        "chat": {
+          "status": "supported",
+          "method": "chat_json_object",
+          "source": "https://help.aliyun.com/en/model-studio/qwen-structured-output",
+          "verified": "2026-12-28",
+          "condition": "non-thinking mode"
+        },
+        "batch_chat": {
+          "status": "supported",
+          "method": "chat_json_object",
+          "source": "https://help.aliyun.com/en/model-studio/qwen-structured-output",
+          "verified": "2026-12-28",
+          "condition": "non-thinking mode"
+        }
+      },
+      "qwen-plus-2025-07-14": {
+        "chat": {
+          "status": "supported",
+          "method": "chat_json_object",
+          "source": "https://help.aliyun.com/en/model-studio/qwen-structured-output",
+          "verified": "2026-12-28",
+          "condition": "non-thinking mode"
+        },
+        "batch_chat": {
+          "status": "supported",
+          "method": "chat_json_object",
+          "source": "https://help.aliyun.com/en/model-studio/qwen-structured-output",
+          "verified": "2026-12-28",
+          "condition": "non-thinking mode"
+        }
+      },
+      "qwen-plus-2025-04-28": {
+        "chat": {
+          "status": "supported",
+          "method": "chat_json_object",
+          "source": "https://help.aliyun.com/en/model-studio/qwen-structured-output",
+          "verified": "2026-12-28",
+          "condition": "non-thinking mode"
+        },
+        "batch_chat": {
+          "status": "supported",
+          "method": "chat_json_object",
+          "source": "https://help.aliyun.com/en/model-studio/qwen-structured-output",
+          "verified": "2026-12-28",
+          "condition": "non-thinking mode"
+        }
+      },
+      "qwen-plus-2025-01-25": {
+        "chat": {
+          "status": "supported",
+          "method": "chat_json_object",
+          "source": "https://help.aliyun.com/en/model-studio/qwen-structured-output",
+          "verified": "2026-12-28",
+          "condition": "non-thinking mode"
+        },
+        "batch_chat": {
+          "status": "supported",
+          "method": "chat_json_object",
+          "source": "https://help.aliyun.com/en/model-studio/qwen-structured-output",
+          "verified": "2026-12-28",
+          "condition": "non-thinking mode"
         }
       }
     },

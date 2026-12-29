@@ -22,7 +22,7 @@ from unittest.mock import patch
 import spendguard
 from spendguard.store.configuration import config
 from spendguard.generate.spend_capture import claudecode
-from spendguard.store.reference_data import model_catalog, pricing
+from spendguard.store.reference_data import catalog_seed_rendering, model_catalog, pricing
 
 LAYERING_MODEL = "layering-fixture-model"
 LAYERING_PROVIDER = "layering-fixture-vendor"
@@ -66,10 +66,14 @@ LAYERING_LOCAL_SINGLE_ENTRY_VERIFIED = _layering_day(1)
 
 
 def _layering_catalogue_card(rates, fields=LAYERING_RATE_FIELDS, **dates):
+    # This fixture is a shipped-style card; its printed Batch amounts need a basis.
+    batch_bases = {field: {"kind": "printed", "cell": f"${rates[field]}"}
+                   for field in fields if field.startswith("batch_")}
     state = "published" if {BATCH_INPUT_RATE, BATCH_OUTPUT_RATE} <= set(fields) else "not_stated"
     return {**{field: rates[field] for field in fields}, "source": LAYERING_CATALOGUE_SOURCE,
             "batch_state": {"state": state, "source": LAYERING_CATALOGUE_SOURCE,
-                            "verified": dates.get("verified", LAYERING_CATALOGUE_RATES_VERIFIED)}, **dates}
+                            "verified": dates.get("verified", LAYERING_CATALOGUE_RATES_VERIFIED),
+                            "rates": batch_bases}, **dates}
 
 
 def _layering_catalogue(shape, fields=LAYERING_RATE_FIELDS):
@@ -162,6 +166,36 @@ def test_price_command_entry_keeps_catalogue_batch_prices_for_batch_cost():
         fresh = spendguard.batch_cost(LAYERING_MODEL, LAYERING_TOKENS, LAYERING_TOKENS)
         assert math.isclose(fresh, _layering_cost(BATCH_INPUT_RATE) + _layering_cost(BATCH_OUTPUT_RATE)), \
             f"{LAYERING_TOKENS} batch input and output tokens cost {fresh}"
+
+
+def test_saved_batch_price_without_vendor_basis_is_charged():
+    saved_card = {field: LAYERING_LOCAL_RATES[field]
+                  for field in (INPUT_RATE, OUTPUT_RATE, BATCH_INPUT_RATE, BATCH_OUTPUT_RATE)}
+    saved_card.update(source=LAYERING_LOCAL_SOURCE, verified=LAYERING_LOCAL_SINGLE_ENTRY_VERIFIED)
+    with _layering_home(), _layering_catalogue(LAYERING_SINGLE_PRICE):
+        _layering_store_local_record({LAYERING_SINGLE_PRICE: saved_card})
+        charged = pricing.batch_cost(LAYERING_MODEL, LAYERING_TOKENS, LAYERING_TOKENS)
+        expected = LAYERING_LOCAL_RATES[BATCH_INPUT_RATE] + LAYERING_LOCAL_RATES[BATCH_OUTPUT_RATE]
+        assert math.isclose(charged, expected), (charged, expected)
+
+
+def test_shipped_card_requires_a_basis_for_every_batch_rate():
+    card = _layering_catalogue_card(LAYERING_CATALOGUE_RATES)
+    record = {LAYERING_SINGLE_PRICE: card}
+    assert not catalog_seed_rendering.catalog_seed_batch_state_problems(LAYERING_MODEL, record)
+    card["batch_state"]["rates"].pop(BATCH_INPUT_RATE)
+    problems = catalog_seed_rendering.catalog_seed_batch_state_problems(LAYERING_MODEL, record)
+    assert problems and all(LAYERING_MODEL in problem for problem in problems), problems
+    shipped_document = {"models": {LAYERING_MODEL: {
+        "id": LAYERING_MODEL, "provider": LAYERING_PROVIDER, **record}}}
+    try:
+        catalog_seed_rendering.render_catalog_seed(
+            shipped_document, "", provenance_authored=LAYERING_CATALOGUE_SOURCE,
+            provenance_sourced=LAYERING_CATALOGUE_SOURCE)
+    except ValueError as error:
+        assert LAYERING_MODEL in str(error), error
+    else:
+        raise AssertionError("A shipped batch price without its basis was accepted")
 
 
 def test_price_command_entry_keeps_catalogue_cache_read_price_for_plan_usage_value():
@@ -386,6 +420,8 @@ if __name__ == "__main__":
     for layering_case in (
             test_price_command_entry_keeps_catalogue_cache_read_price_for_realtime_cost,
             test_price_command_entry_keeps_catalogue_batch_prices_for_batch_cost,
+            test_saved_batch_price_without_vendor_basis_is_charged,
+            test_shipped_card_requires_a_basis_for_every_batch_rate,
             test_price_command_entry_keeps_catalogue_cache_read_price_for_plan_usage_value,
             test_price_command_entry_that_sets_cache_read_price_still_wins,
             test_dated_local_entry_leaves_every_unset_or_null_price_field_to_the_catalogue,

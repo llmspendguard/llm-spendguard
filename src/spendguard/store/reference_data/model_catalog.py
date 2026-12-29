@@ -46,6 +46,7 @@ from spendguard.store.configuration import sync_published_directory as _catalog_
 
 from .catalog_provenance import PROVENANCE_AUTHORED, PROVENANCE_SOURCED
 from .catalog_seed_rendering import (
+    BATCH_ALL_RATE_FIELDS as CATALOG_ALL_BATCH_RATE_FIELDS,
     BATCH_RATE_FIELDS as CATALOG_BATCH_RATE_FIELDS,
     BATCH_STATE_NOT_STATED, BATCH_STATE_PUBLISHED,
     catalog_batch_state_problems,
@@ -201,6 +202,8 @@ MODEL_CATALOG_COMPLETENESS_CONTRACT = {
     "price.batch_state.state": ("str", "required"),
     "price.batch_state.source": ("str", "required"),
     "price.batch_state.verified": ("date", "required"),
+    "price.batch_state.rates": ("dict", "optional"),
+    "price.batch_state.long_rates": ("dict", "optional"),
     "price.cached_in": ("number", "optional"),
     "price.cache_write": ("number", "optional"),
     "price.cache_write_duration": ("str", "optional"),
@@ -240,6 +243,17 @@ MODEL_CATALOG_COMPLETENESS_CONTRACT = {
     "successor.scope": ("str", "optional"),
     "vision": ("bool", "required"),
 }
+
+# The rate names are the same declared Batch classes that the seed renderer validates.
+for _catalog_batch_basis_group in ("rates", "long_rates"):
+    for _catalog_batch_rate_name in CATALOG_ALL_BATCH_RATE_FIELDS:
+        _catalog_basis_path = f"price.batch_state.{_catalog_batch_basis_group}.{_catalog_batch_rate_name}"
+        MODEL_CATALOG_COMPLETENESS_CONTRACT[_catalog_basis_path] = ("dict", "optional")
+        for _catalog_basis_part, _catalog_basis_type in (
+                ("kind", "str"), ("cell", "str"), ("sentence", "str"),
+                ("multiplier", "number"), ("base", "str")):
+            MODEL_CATALOG_COMPLETENESS_CONTRACT[f"{_catalog_basis_path}.{_catalog_basis_part}"] = (
+                _catalog_basis_type, "required" if _catalog_basis_part == "kind" else "optional")
 
 REASONING_STYLES = ("param", "suffix", "thinking", "none")   # enum domain for reasoning.style (DATA_CONTRACT)
 CATALOG_PLAN_LANE_SUCCESSOR_SCOPE = "plan_lane"
@@ -754,6 +768,24 @@ def _layer_catalog_price_card_fields(lower_card, upper_card):
             and all(layered.get(field) == lower_card.get(field)
                     for field in CATALOG_BATCH_RATE_FIELDS)):
         layered["batch_state"] = copy.deepcopy(lower_card.get("batch_state"))
+    if "long_prompt" not in upper_card and isinstance(lower_card.get("long_prompt"), dict):
+        tier = copy.deepcopy(lower_card["long_prompt"])
+        estimated = False
+        for rate_class, shipped_long_rate in tier.get("rates", {}).items():
+            shipped_base = lower_card.get(rate_class)
+            saved_base = layered.get(rate_class)
+            if saved_base is None or shipped_base is None or saved_base == shipped_base:
+                continue
+            if shipped_base:
+                tier["rates"][rate_class] = shipped_long_rate / shipped_base * saved_base
+            else:
+                tier["rates"][rate_class] = saved_base
+            estimated = True
+        if estimated:
+            tier["source"] = ("estimated from shipped long/base rate ratio: "
+                              f"{tier.get('source')}; saved base: {upper_card.get('source')}")
+            tier["verified"] = upper_card.get("verified") or tier.get("verified")
+        layered["long_prompt"] = tier
     return layered
 
 
@@ -856,11 +888,13 @@ def _layer_catalog_overlay_record(lower, record, *, lower_authored=False, upper_
         accepted_upper = ({} if _catalog_overlay_fact_rejects_incoming(
             lower_price, upper_price, lower_authored=lower_authored, upper_authored=upper_authored)
                           else upper_price)
-        provenance = (_layer_catalog_price_card_fields(lower_price, accepted_upper)
-                      .get(CATALOG_PRICE_FIELD_PROVENANCE_FIELD)
-                      if accepted_upper else None)
+        layered_card = (_layer_catalog_price_card_fields(lower_price, accepted_upper)
+                        if accepted_upper else None)
+        provenance = layered_card.get(CATALOG_PRICE_FIELD_PROVENANCE_FIELD) if layered_card else None
         if provenance:
             merged_price[CATALOG_PRICE_FIELD_PROVENANCE_FIELD] = provenance
+        if layered_card and "long_prompt" in layered_card:
+            merged_price["long_prompt"] = layered_card["long_prompt"]
     if dated_cards and isinstance(lower, dict) and not lower.get(CATALOG_DATED_PRICE_CARDS_FIELD):
         undated = _legacy_catalog_price_as_open_card(lower)
         if undated is not None and undated[CATALOG_PRICE_CARD_START_FIELD] is None:
@@ -2194,12 +2228,13 @@ def _clear_catalog_generation_caches():
     _merged_vendors.cache_clear()
 
 
-def _prepare_catalog_bundle(document):
+def _prepare_catalog_bundle(document, *, require_batch_basis=True):
     """Generate and verify every byte before publishing a catalog generation."""
     directory = Path(_CATALOG_WORKSPACE.get() or _HERE)
     schema = (directory / _CATALOG_SCHEMA_FILENAME).read_text(encoding=_CATALOG_ENCODING)
     seed = render_catalog_seed(document, schema, provenance_authored=PROVENANCE_AUTHORED,
-                               provenance_sourced=PROVENANCE_SOURCED)
+                               provenance_sourced=PROVENANCE_SOURCED,
+                               require_batch_basis=require_batch_basis)
     connection = sqlite3.connect(_CATALOG_MEMORY_DATABASE)
     try:
         connection.executescript(seed)
@@ -2315,12 +2350,12 @@ def author_catalog_records(mutator, *, reason, layer=_CATALOG_LAYER_LOCAL,
                 if missing:
                     raise ValueError(f"changed input/output omits known rate classes: {', '.join(missing)}; "
                                      "supply each rate or declare it not offered")
-            if record != previous:
+            if layer == _CATALOG_LAYER_SEED and record != previous:
                 problems = _catalog_batch_state_record_problems(identifier, record)
                 if problems:
                     raise ValueError("; ".join(problems))
         try:
-            payloads = _prepare_catalog_bundle(document)
+            payloads = _prepare_catalog_bundle(document, require_batch_basis=layer == _CATALOG_LAYER_SEED)
         except CatalogUnsupportedModelFields as error:
             raise CatalogUnsupportedModelFields(f"{paths[0]}: {error}") from error
         _publish_catalog_bundle(paths, payloads)

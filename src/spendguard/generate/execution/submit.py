@@ -22,7 +22,7 @@ import math
 import time
 import traceback
 
-from ...pricing import batch_cost, realtime_cost, normalize
+from ...pricing import PriceUnknownError, batch_cost, realtime_cost, normalize
 from ... import bulk_resilience, config
 from .execution_accessors import (
     _preflight_capped_body, _preflight_gate_options, _preflight_unknown_model_hint,
@@ -34,6 +34,7 @@ SUBMISSION_AUDIT_SUFFIX = ".gate.json"
 AUDIT_DIR = str(_HOME / SUBMISSION_AUDIT_DIRECTORY)
 CHAT_BATCH_REQUEST_FILENAME = "requests.jsonl"
 CHAT_BATCH_REQUEST_DIRECTORY_PREFIX = "spendguard-batch-req-"
+EMBEDDING_OUTPUT_BASIS = "embeddings(out=0)"
 PREFLIGHT_OUTPUT_TOKEN_CAP = 16
 _owned_chat_batch_directories = {}
 
@@ -135,7 +136,7 @@ def estimate_openai_batch_row(row, fallback_model=None, *, intent=None, declared
         else:
             sizes = [count(item) if isinstance(item, str) else len(item) if isinstance(item, (list, tuple)) else 1 if isinstance(item, int) else 0 for item in items]
         return dict(model=model, in_tok=sum(sizes), out_tok=0, ceiling_out=0,
-                    request_max=max(sizes, default=0), out_basis="embeddings(out=0)", media_units=0)
+                    request_max=max(sizes, default=0), out_basis=EMBEDDING_OUTPUT_BASIS, media_units=0)
     contents = [m.get("content", "") for m in body.get("messages", [])]
     if endpoint == "/v1/responses":
         if body.get("instructions"):
@@ -195,7 +196,8 @@ def estimate_submission_jsonl_cost(jsonl_path, model, batch=True, avg_out_tokens
         row = json.loads(line)
         measured = estimate_openai_batch_row(row, model, intent=intent, declared_out=declared, provider=provider)
         row_model = measured["model"]
-        slot = by_model.setdefault(row_model, {"in": 0, "out": 0, "n": 0})
+        slot = by_model.setdefault(row_model, {"in": 0, "out": 0, "n": 0, "embedding": True})
+        slot["embedding"] = slot["embedding"] and measured["out_basis"] == EMBEDDING_OUTPUT_BASIS
         slot["n"] += 1
         slot["in"] += measured["in_tok"]
         slot["out"] += measured["out_tok"]
@@ -206,24 +208,41 @@ def estimate_submission_jsonl_cost(jsonl_path, model, batch=True, avg_out_tokens
         out_basis = measured["out_basis"]
     out_tok = out_est
     cost_fn = batch_cost if batch else realtime_cost
-    # Price each model's own tokens at its own rate, then sum.
-    cost = 0.0
+    # A batch-enabled embedding model may have no published batch rate. The
+    # ordinary input rate remains a sourced estimate for a dry run; direct
+    # batch pricing still reports that the batch rate is unknown.
+    model_costs = []
+    price_bases = []
     for mdl, slot in by_model.items():
         m_out = slot["out"]
-        cost += cost_fn(mdl, slot["in"], m_out)
+        try:
+            model_cost = cost_fn(mdl, slot["in"], m_out)
+            price_basis = "published rate"
+        except PriceUnknownError:
+            if not batch or m_out or not slot["embedding"]:
+                raise
+            model_cost = realtime_cost(mdl, slot["in"], m_out)
+            price_basis = "estimated from published realtime embedding input rate; batch rate not stated"
+        model_row = {"model": normalize(mdl), "requests": slot["n"],
+                     "in_tok": slot["in"], "cost": model_cost}
+        if price_basis != "published rate":
+            model_row["price_basis"] = price_basis
+        model_costs.append(model_row)
+        price_bases.append(price_basis)
+    cost = sum(row["cost"] for row in model_costs)
     models_seen = sorted(by_model)
-    return dict(requests=sum(slot["n"] for slot in by_model.values()),
+    result = dict(requests=sum(slot["n"] for slot in by_model.values()),
                 in_tok=in_tok, out_tok=out_tok, cost=cost, media=media, media_units=img,
                 out_basis=out_basis,
                 token_basis=("char/4 heuristic — install tiktoken for accuracy" if used_heuristic else "tiktoken"),
                 model=(normalize(models_seen[0]) if len(models_seen) == 1 else normalize(model)),
                 # NAME THE MIXTURE. A single `model` field on a multi-model file reads as "this is what you
                 # are buying" and hid the fact that the total spans rates; the per-model split is the receipt.
-                models=[{"model": normalize(k), "requests": v["n"],
-                         "in_tok": v["in"], "cost": cost_fn(k, v["in"],
-                                                            v["out"])}
-                        for k, v in sorted(by_model.items())],
+                models=sorted(model_costs, key=lambda row: row["model"]),
                 mode=("batch" if batch else "realtime"))
+    if any(basis != "published rate" for basis in price_bases):
+        result["price_basis"] = price_bases[0] if len(set(price_bases)) == 1 else price_bases
+    return result
 
 
 def build_chat_batch_jsonl(tasks_path, model, system=None, max_out=None, reasoning="minimal",

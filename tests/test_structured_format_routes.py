@@ -148,10 +148,14 @@ def test_every_catalogued_text_model_has_sourced_route_facts_and_keeps_vendor_sh
                      "required": ["value"]},
     }
     for model, record in catalog["models"].items():
-        if record.get("capabilities", {}).get("mode", "chat") == "embedding":
-            continue
         model_routes = routes.get(model)
         assert model_routes, model
+        model_fact = model_routes.get("_model")
+        if model_fact:
+            assert model_fact["status"] == "not_text_model" and model_fact["source"]
+            assert model_fact["verified"]
+            assert set(model_routes) == {"_model"}, model
+            continue
         expected = (("messages", "batch_messages") if record["provider"] == "anthropic"
                     else ("chat", "batch_chat"))
         for route in expected:
@@ -174,8 +178,26 @@ def test_every_catalogued_text_model_has_sourced_route_facts_and_keeps_vendor_sh
             assert model_routes.get(lane, {}).get("source"), (model, lane)
     for model, model_routes in routes.items():
         for route, fact in model_routes.items():
-            assert fact.get("source") and fact.get("status") in (
-                "supported", "not_supported", "not_stated"), (model, route)
+            assert fact.get("source") and fact.get("verified") and fact.get("status") in (
+                "supported", "not_supported", "not_stated", "not_text_model"), (model, route)
+
+
+def test_every_model_has_exactly_one_format_disposition():
+    catalog = model_catalog.catalog_seed_document(read_only=True)
+    routes = catalog["structured_formats"]["routes"]
+    assert set(routes) == set(catalog["models"])
+    for model, record in catalog["models"].items():
+        facts = routes[model]
+        if "_model" in facts:
+            assert set(facts) == {"_model"}, (model, facts)
+            assert facts["_model"]["status"] == "not_text_model", model
+        else:
+            expected = ({"messages", "batch_messages"} if record["provider"] == "anthropic"
+                        else {"chat", "batch_chat"})
+            assert expected <= set(facts), (model, facts)
+            for route in expected:
+                assert facts[route]["status"] in ("supported", "not_supported", "not_stated")
+        assert all(fact.get("source") and fact.get("verified") for fact in facts.values()), model
 
 
 def test_annotations_and_unenforced_limits_preserve_vendor_shape():
@@ -400,6 +422,7 @@ if __name__ == "__main__":
     test_unknown_openai_format_rejection_retries_once_and_is_remembered()
     test_compat_schema_rejection_uses_recorded_json_object_fallback_once()
     test_every_catalogued_text_model_has_sourced_route_facts_and_keeps_vendor_shape()
+    test_every_model_has_exactly_one_format_disposition()
     test_annotations_and_unenforced_limits_preserve_vendor_shape()
     test_help_lookup_timeout_or_failure_does_not_hold_up_format_choice()
     test_optional_enum_and_reference_nulls_keep_caller_meaning()

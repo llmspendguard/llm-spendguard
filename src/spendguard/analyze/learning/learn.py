@@ -69,6 +69,9 @@ def _ensure_insights_schema(c):
               "(hash TEXT PRIMARY KEY, is_ask INT, model TEXT, ts TEXT)")
     c.execute("CREATE TABLE IF NOT EXISTS evidence_class "
               "(hash TEXT PRIMARY KEY, spend_evidence INT, kind TEXT, cost_lesson INT, model TEXT, ts TEXT)")
+    # Model facts use this pooled insights connection. Create their table here so
+    # readers can use it before any model-facts writer has run. The primary key
+    # replaces an older fact for the same model and fact name.
     c.execute("""CREATE TABLE IF NOT EXISTS model_facts(
         model TEXT, key TEXT, value TEXT, confidence REAL, source TEXT, verified INTEGER, ts TEXT,
         PRIMARY KEY (model, key))""")

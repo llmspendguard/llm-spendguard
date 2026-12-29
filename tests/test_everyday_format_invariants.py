@@ -75,7 +75,7 @@ def test_every_text_route_uses_its_recorded_format_and_annotations_need_no_promp
                   "answer": {"type": "string", "default": "example", "examples": ["example"]}},
               "required": ["answer"]}
     for model, record in catalog["models"].items():
-        if record.get("capabilities", {}).get("mode") == "embedding":
+        if routes[model].get("_model", {}).get("status") == "not_text_model":
             continue
         kind = record["provider"] if record["provider"] in ("openai", "anthropic") else "compat"
         for route, fact in routes[model].items():

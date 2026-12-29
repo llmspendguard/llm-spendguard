@@ -119,7 +119,8 @@ def _catalog_seed_insert_statement(table, columns, values):
     return f"INSERT INTO {table} ({', '.join(columns)}) VALUES ({', '.join(map(_catalog_seed_sql_literal, values))});"
 
 
-def render_catalog_seed(document, schema_text, *, provenance_authored, provenance_sourced):
+def render_catalog_seed(document, schema_text, *, provenance_authored, provenance_sourced,
+                        require_batch_basis=True):
     """Return deterministic SQL preserving sparse records and section shapes.
 
     Missing optional values remain missing through ``present_fields``. Unknown
@@ -135,7 +136,7 @@ def render_catalog_seed(document, schema_text, *, provenance_authored, provenanc
             raise CatalogUnsupportedModelFields(problem)
         if record.get("id") != model_id:
             raise ValueError(f"catalog key/id mismatch: {model_id!r} != {record.get('id')!r}")
-        problems = catalog_seed_batch_state_problems(model_id, record)
+        problems = catalog_seed_batch_state_problems(model_id, record) if require_batch_basis else []
         if problems:
             raise ValueError("; ".join(problems))
         statements.append(_catalog_seed_insert_statement(

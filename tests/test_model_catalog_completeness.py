@@ -150,6 +150,12 @@ def inspect_catalog_audit_cells(records, contract):
 
 
 class ModelCatalogCompletenessProof(unittest.TestCase):
+    def test_batch_basis_is_declared_with_its_provenance(self):
+        contract = model_catalog.MODEL_CATALOG_COMPLETENESS_CONTRACT
+        for part in ("state", "source", "verified", "rates", "long_rates"):
+            with self.subTest(part=part):
+                self.assertIn(f"price.batch_state.{part}", contract)
+
     def test_openai_sol_short_context_published_rates(self):
         _, authored, runtime = read_catalog_audit_inputs()
         for records in (authored, runtime):
@@ -179,6 +185,13 @@ class ModelCatalogCompletenessProof(unittest.TestCase):
                     datetime.date.fromisoformat(exemption["verified"])
                     continue
                 price = record.get("price") or {}
+                batch_state = price.get("batch_state") or {}
+                if batch_state.get("state") == "not_stated":
+                    self.assertTrue(batch_state.get("source", "").startswith("https://"))
+                    datetime.date.fromisoformat(batch_state["verified"])
+                    self.assertFalse(batch_state.get("rates"))
+                    self.assertTrue(all(price.get(field) is None for field in ("batch_in", "batch_out")))
+                    continue
                 missing = [field for field in ("batch_in", "batch_out") if price.get(field) is None]
                 if missing:
                     gaps.append(f"{model_id}: {', '.join(missing)}")

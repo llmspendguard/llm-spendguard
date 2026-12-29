@@ -162,50 +162,64 @@ def schema_request_choice(kind, schema, name="result", *, model=None, route=None
         return {"fields": {}, "enforcement": "checked_here", "reason": "no JSON Schema supplied",
                 "endpoint": endpoint}
     if (kind, model, route) in _rejected_vendor_formats or fact.get("status") == "not_supported":
-        reason = "vendor rejected format for model and route" if (kind, model, route) in _rejected_vendor_formats else "vendor documents format as unsupported"
-        fields = rejected_schema_retry_fields(kind, model, route, schema) if (kind, model, route) in _rejected_vendor_formats else {
-            "_schema_prompt": _FORMAT_PROMPT + json.dumps(schema, ensure_ascii=False),
-            "_schema_fallback_reason": reason}
-        if kind == "anthropic" and output_config:
-            fields["output_config"] = dict(output_config)
-        return {"fields": fields,
-                "enforcement": "checked_here", "reason": reason, "endpoint": endpoint}
-    assumed = not fact or fact.get("status") == "not_stated"
+        return _rejected_catalogued_schema_choice(kind, model, route, schema, endpoint, output_config)
+    assumed = not fact
     if assumed:
         method = {"anthropic": "anthropic_json_schema", "openai": "chat_json_schema"}.get(kind)
     if kind == "anthropic" and method == "anthropic_json_schema" and route in ("messages", "batch_messages"):
-        fields = anthropic_schema_request_for_model(schema, name, model, output_config)
-        reason = fields.get("_schema_fallback_reason")
-        has_vendor = bool((fields.get("output_config") or {}).get("format") or fields.get("tool_choice"))
-        enforcement = ("vendor_and_checked_here" if has_vendor and fields.get("_schema_prompt") else
-                       "assumed" if has_vendor and assumed else "vendor" if has_vendor else "checked_here")
-        return {"fields": fields, "enforcement": enforcement,
-                "reason": reason or ("missing vendor model and route fact; using vendor format" if assumed else None),
-                "endpoint": endpoint}
+        return _anthropic_catalogued_schema_choice(schema, name, model, output_config, endpoint, assumed)
     if kind == "openai" and method == "chat_json_schema" and route in ("chat", "batch_chat"):
-        limits = format_catalog.get("openai_chat_limits") or {}
-        removed = []
-        projected = _vendor_schema_projection(schema, frozenset(limits.get("documented_keywords") or ()),
-                                              frozenset(limits.get("unsupported_keywords") or ()), removed)
-        why = _openai_strict_violation(projected, limits)
-        if not why:
-            fields = {"response_format": {"type": "json_schema",
-                      "json_schema": {"name": name, "schema": _openai_strict(projected), "strict": True}}}
-            if removed:
-                fields["_schema_prompt"] = _local_schema_rules_prompt(removed)
-            return {"fields": fields,
-                    "enforcement": "vendor_and_checked_here" if removed else "assumed" if assumed else "vendor",
-                    "reason": ", ".join(removed) if removed else
-                              "missing vendor model and route fact; using vendor format" if assumed else None,
-                    "endpoint": endpoint}
-        return {"fields": {"_schema_prompt": _FORMAT_PROMPT + json.dumps(schema, ensure_ascii=False)},
-                "enforcement": "checked_here", "reason": why, "endpoint": endpoint}
+        return _openai_catalogued_schema_choice(schema, name, endpoint, assumed, format_catalog)
     if kind == "compat" and route in ("chat", "batch_chat") and method in ("chat_json_schema", "chat_json_object"):
         return compat_catalogued_schema_choice(schema, name, model, route, method, endpoint, format_catalog)
     reason = ("unknown format fact for exact model and route" if not fact else
+              "vendor does not state format support for this route" if fact.get("status") == "not_stated" else
               "format method %s is unavailable on this route" % method)
     fields = {"_schema_prompt": _FORMAT_PROMPT + json.dumps(schema, ensure_ascii=False)}
     return {"fields": fields, "enforcement": "checked_here", "reason": reason, "endpoint": endpoint}
+
+
+def _rejected_catalogued_schema_choice(kind, model, route, schema, endpoint, output_config):
+    rejected = (kind, model, route) in _rejected_vendor_formats
+    reason = ("vendor rejected format for model and route" if rejected else
+              "vendor documents format as unsupported")
+    fields = (rejected_schema_retry_fields(kind, model, route, schema) if rejected else {
+        "_schema_prompt": _FORMAT_PROMPT + json.dumps(schema, ensure_ascii=False),
+        "_schema_fallback_reason": reason})
+    if kind == "anthropic" and output_config:
+        fields["output_config"] = dict(output_config)
+    return {"fields": fields, "enforcement": "checked_here", "reason": reason, "endpoint": endpoint}
+
+
+def _anthropic_catalogued_schema_choice(schema, name, model, output_config, endpoint, assumed):
+    fields = anthropic_schema_request_for_model(schema, name, model, output_config)
+    reason = fields.get("_schema_fallback_reason")
+    has_vendor = bool((fields.get("output_config") or {}).get("format") or fields.get("tool_choice"))
+    enforcement = ("vendor_and_checked_here" if has_vendor and fields.get("_schema_prompt") else
+                   "assumed" if has_vendor and assumed else "vendor" if has_vendor else "checked_here")
+    return {"fields": fields, "enforcement": enforcement,
+            "reason": reason or ("missing vendor model and route fact; using vendor format" if assumed else None),
+            "endpoint": endpoint}
+
+
+def _openai_catalogued_schema_choice(schema, name, endpoint, assumed, format_catalog):
+    limits = format_catalog.get("openai_chat_limits") or {}
+    removed = []
+    projected = _vendor_schema_projection(schema, frozenset(limits.get("documented_keywords") or ()),
+                                          frozenset(limits.get("unsupported_keywords") or ()), removed)
+    why = _openai_strict_violation(projected, limits)
+    if why:
+        return {"fields": {"_schema_prompt": _FORMAT_PROMPT + json.dumps(schema, ensure_ascii=False)},
+                "enforcement": "checked_here", "reason": why, "endpoint": endpoint}
+    fields = {"response_format": {"type": "json_schema",
+              "json_schema": {"name": name, "schema": _openai_strict(projected), "strict": True}}}
+    if removed:
+        fields["_schema_prompt"] = _local_schema_rules_prompt(removed)
+    return {"fields": fields,
+            "enforcement": "vendor_and_checked_here" if removed else "assumed" if assumed else "vendor",
+            "reason": ", ".join(removed) if removed else
+                      "missing vendor model and route fact; using vendor format" if assumed else None,
+            "endpoint": endpoint}
 
 
 def compat_catalogued_schema_choice(schema, name, model, route, method, endpoint, format_catalog):
@@ -501,10 +515,8 @@ def _anthropic_reference_violation(schema):
     return _walk_anthropic_schema_references(root, frozenset(), frozenset())
 
 
-def _anthropic_format_schema(schema, *, earlier_rules=False, removed=None, path="$"):
-    """Keep vendor-enforced rules and describe locally enforced rules at their node."""
-    if not isinstance(schema, dict):
-        return schema
+def _check_anthropic_format_combinators(schema):
+    """Reject combinator shapes that cannot retain their caller meaning."""
     if ("anyOf" in schema or "oneOf" in schema) and any(
             key in schema for key in ("type", "properties", "items", "$ref")):
         raise SchemaNotStrictExpressible("anyOf shares a node with structural keywords")
@@ -514,6 +526,45 @@ def _anthropic_format_schema(schema, *, earlier_rules=False, removed=None, path=
             isinstance(branch, dict) and any(key in branch for key in ("$ref", "anyOf", "allOf"))
             for branch in schema["allOf"]):
         raise SchemaNotStrictExpressible("allOf has a direct reference or combinator branch")
+
+
+def _shape_anthropic_format_field(key, value, schema, out, local_rules, removed, path, earlier_rules):
+    """Shape one declared vendor keyword, retaining local-only constraints separately."""
+    if key == "oneOf":
+        out["anyOf"] = [_anthropic_format_schema(branch, earlier_rules=earlier_rules,
+                        removed=removed, path=path) for branch in value]
+    elif key == "minItems" and value not in (0, 1):
+        local_rules[key] = value
+    elif key == "format" and value not in ANTHROPIC_FORMAT_STRING_FORMATS:
+        local_rules[key] = value
+    elif key == "enum" and any(isinstance(item, (dict, list)) for item in value):
+        local_rules[key] = value
+    elif key in ("minLength", "maxLength") or key in _LOCAL_SCHEMA_CONSTRAINTS:
+        local_rules[key] = value
+    elif key not in ANTHROPIC_FORMAT_ENFORCED_KEYS:
+        raise SchemaNotStrictExpressible("unknown Anthropic JSON output keyword %s" % key)
+    elif key in ("properties", "$defs", "definitions") and isinstance(value, dict):
+        names = list(value)
+        if key == "properties" and earlier_rules:
+            required = set(schema.get("required") or ())
+            names.sort(key=lambda name: name not in required)
+        out[key] = {name: _anthropic_format_schema(value[name], earlier_rules=earlier_rules,
+                    removed=removed, path="%s.%s" % (path, name)) for name in names}
+    elif key in ("anyOf", "allOf") and isinstance(value, list):
+        out[key] = [_anthropic_format_schema(child, earlier_rules=earlier_rules,
+                    removed=removed, path=path) for child in value]
+    elif key == "items" and isinstance(value, dict):
+        out[key] = _anthropic_format_schema(value, earlier_rules=earlier_rules,
+                                            removed=removed, path=path + "[]")
+    else:
+        out[key] = value
+
+
+def _anthropic_format_schema(schema, *, earlier_rules=False, removed=None, path="$"):
+    """Keep vendor-enforced rules and describe locally enforced rules at their node."""
+    if not isinstance(schema, dict):
+        return schema
+    _check_anthropic_format_combinators(schema)
     if removed is None:
         removed = []
     out = {}
@@ -523,35 +574,7 @@ def _anthropic_format_schema(schema, *, earlier_rules=False, removed=None, path=
             continue
         if key in _SCHEMA_ANNOTATIONS:
             continue
-        if key == "oneOf":
-            out["anyOf"] = [_anthropic_format_schema(branch, earlier_rules=earlier_rules,
-                            removed=removed, path=path) for branch in value]
-        elif key == "minItems" and value not in (0, 1):
-            local_rules[key] = value
-        elif key == "format" and value not in ANTHROPIC_FORMAT_STRING_FORMATS:
-            local_rules[key] = value
-        elif key == "enum" and any(isinstance(item, (dict, list)) for item in value):
-            local_rules[key] = value
-        elif key in ("minLength", "maxLength") or key in _LOCAL_SCHEMA_CONSTRAINTS:
-            local_rules[key] = value
-        elif key not in ANTHROPIC_FORMAT_ENFORCED_KEYS:
-            raise SchemaNotStrictExpressible("unknown Anthropic JSON output keyword %s" % key)
-        elif key in ("properties", "$defs", "definitions") and isinstance(value, dict):
-            names = list(value)
-            if key == "properties" and earlier_rules:
-                required = set(schema.get("required") or ())
-                names.sort(key=lambda name: name not in required)
-            out[key] = {name: _anthropic_format_schema(value[name], earlier_rules=earlier_rules,
-                        removed=removed, path="%s.%s" % (path, name))
-                        for name in names}
-        elif key in ("anyOf", "allOf") and isinstance(value, list):
-            out[key] = [_anthropic_format_schema(child, earlier_rules=earlier_rules,
-                        removed=removed, path=path) for child in value]
-        elif key == "items" and isinstance(value, dict):
-            out[key] = _anthropic_format_schema(value, earlier_rules=earlier_rules,
-                                                removed=removed, path=path + "[]")
-        else:
-            out[key] = value
+        _shape_anthropic_format_field(key, value, schema, out, local_rules, removed, path, earlier_rules)
     if (schema.get("type") == "object" or "properties" in schema) and schema.get("properties") \
             and "additionalProperties" not in schema:
         out["additionalProperties"] = False
