@@ -93,10 +93,11 @@
           "status": "supported"
         },
         "codex": {
-          "status": "not_stated",
+          "status": "supported",
           "method": "installed_cli_option",
-          "source": "https://developers.openai.com/codex/cli/reference",
-          "verified": "2026-12-28"
+          "source": "https://learn.chatgpt.com/docs/developer-commands?surface=cli",
+          "verified": "2026-12-28",
+          "option": "--output-schema"
         }
       },
       "gpt-6.2-sol": {
@@ -177,10 +178,11 @@
           "status": "supported"
         },
         "claude-code": {
-          "status": "not_stated",
+          "status": "supported",
           "method": "installed_cli_option",
           "source": "https://code.claude.com/docs/en/cli-reference",
-          "verified": "2026-12-28"
+          "verified": "2026-12-28",
+          "option": "--json-schema"
         }
       },
       "claude-haiku-4-5": {
@@ -197,10 +199,11 @@
           "status": "supported"
         },
         "claude-code": {
-          "status": "not_stated",
+          "status": "supported",
           "method": "installed_cli_option",
           "source": "https://code.claude.com/docs/en/cli-reference",
-          "verified": "2026-12-28"
+          "verified": "2026-12-28",
+          "option": "--json-schema"
         }
       },
       "claude-opus-5-6": {
@@ -387,250 +390,260 @@
       },
       "deepseek-v4-flash": {
         "chat": {
-          "status": "not_supported",
-          "source": "https://api-docs.deepseek.com/guides/json_mode/",
+          "status": "supported",
+          "source": "https://api-docs.deepseek.com/api/create-chat-completion/",
           "verified": "2026-12-28",
-          "method": "prompt_checked"
+          "method": "chat_json_object"
         },
         "batch_chat": {
-          "status": "not_supported",
-          "source": "https://api-docs.deepseek.com/guides/json_mode/",
+          "status": "supported",
+          "source": "https://api-docs.deepseek.com/api/create-chat-completion/",
           "verified": "2026-12-28",
-          "method": "prompt_checked"
+          "method": "chat_json_object"
         }
       },
       "deepseek-v4-flash-vision-exp": {
         "chat": {
-          "status": "not_supported",
-          "source": "https://api-docs.deepseek.com/guides/json_mode/",
+          "status": "supported",
+          "source": "https://api-docs.deepseek.com/api/create-chat-completion/",
           "verified": "2026-12-28",
-          "method": "prompt_checked"
+          "method": "chat_json_object"
         },
         "batch_chat": {
-          "status": "not_supported",
-          "source": "https://api-docs.deepseek.com/guides/json_mode/",
+          "status": "supported",
+          "source": "https://api-docs.deepseek.com/api/create-chat-completion/",
           "verified": "2026-12-28",
-          "method": "prompt_checked"
+          "method": "chat_json_object"
         }
       },
       "deepseek-v4-pro": {
         "chat": {
-          "status": "not_supported",
-          "source": "https://api-docs.deepseek.com/guides/json_mode/",
+          "status": "supported",
+          "source": "https://api-docs.deepseek.com/api/create-chat-completion/",
           "verified": "2026-12-28",
-          "method": "prompt_checked"
+          "method": "chat_json_object"
         },
         "batch_chat": {
-          "status": "not_supported",
-          "source": "https://api-docs.deepseek.com/guides/json_mode/",
+          "status": "supported",
+          "source": "https://api-docs.deepseek.com/api/create-chat-completion/",
           "verified": "2026-12-28",
-          "method": "prompt_checked"
+          "method": "chat_json_object"
         }
       },
       "gemini-3-flash": {
         "chat": {
-          "status": "not_stated",
-          "source": "https://ai.google.dev/gemini-api/docs/structured-output",
+          "status": "supported",
+          "source": "https://aistudio.google.com/docs/openai",
           "verified": "2026-12-28",
-          "method": "prompt_checked"
+          "method": "chat_json_schema",
+          "fallback_method": "chat_json_object"
         },
         "batch_chat": {
-          "status": "not_stated",
-          "source": "https://ai.google.dev/gemini-api/docs/structured-output",
+          "status": "supported",
+          "source": "https://aistudio.google.com/docs/openai",
           "verified": "2026-12-28",
-          "method": "prompt_checked"
+          "method": "chat_json_schema",
+          "fallback_method": "chat_json_object"
         }
       },
       "gemini-3.1-pro": {
         "chat": {
-          "status": "not_stated",
-          "source": "https://ai.google.dev/gemini-api/docs/structured-output",
+          "status": "supported",
+          "source": "https://aistudio.google.com/docs/openai",
           "verified": "2026-12-28",
-          "method": "prompt_checked"
+          "method": "chat_json_schema",
+          "fallback_method": "chat_json_object"
         },
         "batch_chat": {
-          "status": "not_stated",
-          "source": "https://ai.google.dev/gemini-api/docs/structured-output",
+          "status": "supported",
+          "source": "https://aistudio.google.com/docs/openai",
           "verified": "2026-12-28",
-          "method": "prompt_checked"
+          "method": "chat_json_schema",
+          "fallback_method": "chat_json_object"
         }
       },
       "gemini-3.6-flash": {
         "chat": {
-          "status": "not_stated",
-          "source": "https://ai.google.dev/gemini-api/docs/structured-output",
+          "status": "supported",
+          "source": "https://aistudio.google.com/docs/openai",
           "verified": "2026-12-28",
-          "method": "prompt_checked"
+          "method": "chat_json_schema",
+          "fallback_method": "chat_json_object"
         },
         "batch_chat": {
-          "status": "not_stated",
-          "source": "https://ai.google.dev/gemini-api/docs/structured-output",
+          "status": "supported",
+          "source": "https://aistudio.google.com/docs/openai",
           "verified": "2026-12-28",
-          "method": "prompt_checked"
+          "method": "chat_json_schema",
+          "fallback_method": "chat_json_object"
         }
       },
       "gemini-3.7-flash": {
         "chat": {
-          "status": "not_stated",
-          "source": "https://ai.google.dev/gemini-api/docs/structured-output",
+          "status": "supported",
+          "source": "https://aistudio.google.com/docs/openai",
           "verified": "2026-12-28",
-          "method": "prompt_checked"
+          "method": "chat_json_schema",
+          "fallback_method": "chat_json_object"
         },
         "batch_chat": {
-          "status": "not_stated",
-          "source": "https://ai.google.dev/gemini-api/docs/structured-output",
+          "status": "supported",
+          "source": "https://aistudio.google.com/docs/openai",
           "verified": "2026-12-28",
-          "method": "prompt_checked"
+          "method": "chat_json_schema",
+          "fallback_method": "chat_json_object"
         }
       },
       "gemini-3.8-flash": {
         "chat": {
-          "status": "not_stated",
-          "source": "https://ai.google.dev/gemini-api/docs/structured-output",
+          "status": "supported",
+          "source": "https://aistudio.google.com/docs/openai",
           "verified": "2026-12-28",
-          "method": "prompt_checked"
+          "method": "chat_json_schema",
+          "fallback_method": "chat_json_object"
         },
         "batch_chat": {
-          "status": "not_stated",
-          "source": "https://ai.google.dev/gemini-api/docs/structured-output",
+          "status": "supported",
+          "source": "https://aistudio.google.com/docs/openai",
           "verified": "2026-12-28",
-          "method": "prompt_checked"
+          "method": "chat_json_schema",
+          "fallback_method": "chat_json_object"
         },
         "gemini": {
-          "status": "not_stated",
-          "method": "installed_cli_option",
+          "status": "not_supported",
+          "method": "prompt_checked",
           "source": "https://geminicli.com/docs/cli/commands/",
           "verified": "2026-12-28"
         }
       },
       "glm-4.5": {
         "chat": {
-          "status": "not_stated",
-          "source": "https://docs.z.ai/guides/llm/glm-5",
+          "status": "not_supported",
+          "source": "https://docs.z.ai/api-reference/llm/chat-completion",
           "verified": "2026-12-28",
           "method": "prompt_checked"
         },
         "batch_chat": {
-          "status": "not_stated",
-          "source": "https://docs.z.ai/guides/llm/glm-5",
+          "status": "not_supported",
+          "source": "https://docs.z.ai/api-reference/llm/chat-completion",
           "verified": "2026-12-28",
           "method": "prompt_checked"
         }
       },
       "glm-4.5-air": {
         "chat": {
-          "status": "not_stated",
-          "source": "https://docs.z.ai/guides/llm/glm-5",
+          "status": "not_supported",
+          "source": "https://docs.z.ai/api-reference/llm/chat-completion",
           "verified": "2026-12-28",
           "method": "prompt_checked"
         },
         "batch_chat": {
-          "status": "not_stated",
-          "source": "https://docs.z.ai/guides/llm/glm-5",
+          "status": "not_supported",
+          "source": "https://docs.z.ai/api-reference/llm/chat-completion",
           "verified": "2026-12-28",
           "method": "prompt_checked"
         }
       },
       "glm-4.6": {
         "chat": {
-          "status": "not_stated",
-          "source": "https://docs.z.ai/guides/llm/glm-5",
+          "status": "not_supported",
+          "source": "https://docs.z.ai/api-reference/llm/chat-completion",
           "verified": "2026-12-28",
           "method": "prompt_checked"
         },
         "batch_chat": {
-          "status": "not_stated",
-          "source": "https://docs.z.ai/guides/llm/glm-5",
+          "status": "not_supported",
+          "source": "https://docs.z.ai/api-reference/llm/chat-completion",
           "verified": "2026-12-28",
           "method": "prompt_checked"
         }
       },
       "glm-4.7": {
         "chat": {
-          "status": "not_stated",
-          "source": "https://docs.z.ai/guides/llm/glm-5",
+          "status": "not_supported",
+          "source": "https://docs.z.ai/api-reference/llm/chat-completion",
           "verified": "2026-12-28",
           "method": "prompt_checked"
         },
         "batch_chat": {
-          "status": "not_stated",
-          "source": "https://docs.z.ai/guides/llm/glm-5",
+          "status": "not_supported",
+          "source": "https://docs.z.ai/api-reference/llm/chat-completion",
           "verified": "2026-12-28",
           "method": "prompt_checked"
         }
       },
       "glm-4.7-flashx": {
         "chat": {
-          "status": "not_stated",
-          "source": "https://docs.z.ai/guides/llm/glm-5",
+          "status": "not_supported",
+          "source": "https://docs.z.ai/api-reference/llm/chat-completion",
           "verified": "2026-12-28",
           "method": "prompt_checked"
         },
         "batch_chat": {
-          "status": "not_stated",
-          "source": "https://docs.z.ai/guides/llm/glm-5",
+          "status": "not_supported",
+          "source": "https://docs.z.ai/api-reference/llm/chat-completion",
           "verified": "2026-12-28",
           "method": "prompt_checked"
         }
       },
       "glm-5": {
         "chat": {
-          "status": "not_stated",
-          "source": "https://docs.z.ai/guides/llm/glm-5",
+          "status": "not_supported",
+          "source": "https://docs.z.ai/api-reference/llm/chat-completion",
           "verified": "2026-12-28",
           "method": "prompt_checked"
         },
         "batch_chat": {
-          "status": "not_stated",
-          "source": "https://docs.z.ai/guides/llm/glm-5",
+          "status": "not_supported",
+          "source": "https://docs.z.ai/api-reference/llm/chat-completion",
           "verified": "2026-12-28",
           "method": "prompt_checked"
         }
       },
       "glm-5.1": {
         "chat": {
-          "status": "not_stated",
-          "source": "https://docs.z.ai/guides/llm/glm-5",
+          "status": "not_supported",
+          "source": "https://docs.z.ai/api-reference/llm/chat-completion",
           "verified": "2026-12-28",
           "method": "prompt_checked"
         },
         "batch_chat": {
-          "status": "not_stated",
-          "source": "https://docs.z.ai/guides/llm/glm-5",
+          "status": "not_supported",
+          "source": "https://docs.z.ai/api-reference/llm/chat-completion",
           "verified": "2026-12-28",
           "method": "prompt_checked"
         }
       },
       "glm-5.2": {
         "chat": {
-          "status": "not_stated",
-          "source": "https://docs.z.ai/guides/llm/glm-5",
+          "status": "not_supported",
+          "source": "https://docs.z.ai/api-reference/llm/chat-completion",
           "verified": "2026-12-28",
           "method": "prompt_checked"
         },
         "batch_chat": {
-          "status": "not_stated",
-          "source": "https://docs.z.ai/guides/llm/glm-5",
+          "status": "not_supported",
+          "source": "https://docs.z.ai/api-reference/llm/chat-completion",
           "verified": "2026-12-28",
           "method": "prompt_checked"
         }
       },
       "glm-5.3": {
         "chat": {
-          "status": "not_stated",
-          "source": "https://docs.z.ai/guides/llm/glm-5",
+          "status": "supported",
+          "source": "https://docs.z.ai/api-reference/llm/chat-completion",
           "verified": "2026-12-28",
-          "method": "prompt_checked"
+          "method": "chat_json_object"
         },
         "batch_chat": {
-          "status": "not_stated",
-          "source": "https://docs.z.ai/guides/llm/glm-5",
+          "status": "supported",
+          "source": "https://docs.z.ai/api-reference/llm/chat-completion",
           "verified": "2026-12-28",
-          "method": "prompt_checked"
+          "method": "chat_json_object"
         },
         "zai-coding": {
           "status": "not_stated",
-          "method": "installed_cli_option",
+          "method": "prompt_schema",
           "source": "https://docs.z.ai/devpack/tool/coding-plan",
           "verified": "2026-12-28"
         }
@@ -761,66 +774,73 @@
           "method": "chat_json_schema"
         },
         "codex": {
-          "status": "not_stated",
+          "status": "supported",
           "method": "installed_cli_option",
-          "source": "https://developers.openai.com/codex/cli/reference",
-          "verified": "2026-12-28"
+          "source": "https://learn.chatgpt.com/docs/developer-commands?surface=cli",
+          "verified": "2026-12-28",
+          "option": "--output-schema"
         }
       },
       "kimi-k3": {
         "chat": {
-          "status": "not_stated",
-          "source": "https://platform.kimi.ai/docs/guide/kimi-k3-2-flash-quickstart",
+          "status": "supported",
+          "source": "https://platform.kimi.ai/docs/api/chat.md",
           "verified": "2026-12-28",
-          "method": "prompt_checked"
+          "method": "chat_json_schema",
+          "fallback_method": "chat_json_object"
         },
         "batch_chat": {
-          "status": "not_stated",
-          "source": "https://platform.kimi.ai/docs/guide/kimi-k3-2-flash-quickstart",
+          "status": "supported",
+          "source": "https://platform.kimi.ai/docs/api/chat.md",
           "verified": "2026-12-28",
-          "method": "prompt_checked"
+          "method": "chat_json_schema",
+          "fallback_method": "chat_json_object"
         }
       },
       "qwen-max": {
         "chat": {
-          "status": "not_stated",
+          "status": "supported",
           "source": "https://help.aliyun.com/en/model-studio/qwen-structured-output",
           "verified": "2026-12-28",
-          "method": "prompt_checked"
+          "method": "chat_json_object",
+          "condition": "non-thinking mode"
         },
         "batch_chat": {
-          "status": "not_stated",
+          "status": "supported",
           "source": "https://help.aliyun.com/en/model-studio/qwen-structured-output",
           "verified": "2026-12-28",
-          "method": "prompt_checked"
+          "method": "chat_json_object",
+          "condition": "non-thinking mode"
         }
       },
       "qwen-plus": {
         "chat": {
-          "status": "not_stated",
+          "status": "supported",
           "source": "https://help.aliyun.com/en/model-studio/qwen-structured-output",
           "verified": "2026-12-28",
-          "method": "prompt_checked"
+          "method": "chat_json_object",
+          "condition": "non-thinking mode"
         },
         "batch_chat": {
-          "status": "not_stated",
+          "status": "supported",
           "source": "https://help.aliyun.com/en/model-studio/qwen-structured-output",
           "verified": "2026-12-28",
-          "method": "prompt_checked"
+          "method": "chat_json_object",
+          "condition": "non-thinking mode"
         }
       },
       "glm-5.3-flashx": {
         "chat": {
-          "status": "not_stated",
-          "source": "https://docs.z.ai/guides/llm/glm-5",
+          "status": "supported",
+          "source": "https://docs.z.ai/api-reference/llm/chat-completion",
           "verified": "2026-12-28",
-          "method": "prompt_checked"
+          "method": "chat_json_object"
         },
         "batch_chat": {
-          "status": "not_stated",
-          "source": "https://docs.z.ai/guides/llm/glm-5",
+          "status": "supported",
+          "source": "https://docs.z.ai/api-reference/llm/chat-completion",
           "verified": "2026-12-28",
-          "method": "prompt_checked"
+          "method": "chat_json_object"
         }
       },
       "gpt-6.1-sol": {
@@ -881,62 +901,71 @@
       },
       "grok-4.5": {
         "chat": {
-          "status": "not_stated",
-          "source": "https://docs.x.ai/developers/model-capabilities/text/structured-outputs",
+          "status": "supported",
+          "source": "https://docs.grok.com/developers/model-capabilities/text/structured-outputs",
           "verified": "2026-12-28",
-          "method": "prompt_checked"
+          "method": "chat_json_schema",
+          "fallback_method": "chat_json_object"
         },
         "batch_chat": {
-          "status": "not_stated",
-          "source": "https://docs.x.ai/developers/model-capabilities/text/structured-outputs",
+          "status": "supported",
+          "source": "https://docs.grok.com/developers/model-capabilities/text/structured-outputs",
           "verified": "2026-12-28",
-          "method": "prompt_checked"
+          "method": "chat_json_schema",
+          "fallback_method": "chat_json_object"
         },
         "grok": {
-          "status": "not_stated",
+          "status": "supported",
           "method": "installed_cli_option",
           "source": "https://docs.x.ai/developers/overview",
-          "verified": "2026-12-28"
+          "verified": "2026-12-28",
+          "option": "--json-schema"
         }
       },
       "grok-4.6": {
         "chat": {
-          "status": "not_stated",
-          "source": "https://docs.x.ai/developers/model-capabilities/text/structured-outputs",
+          "status": "supported",
+          "source": "https://docs.grok.com/developers/model-capabilities/text/structured-outputs",
           "verified": "2026-12-28",
-          "method": "prompt_checked"
+          "method": "chat_json_schema",
+          "fallback_method": "chat_json_object"
         },
         "batch_chat": {
-          "status": "not_stated",
-          "source": "https://docs.x.ai/developers/model-capabilities/text/structured-outputs",
+          "status": "supported",
+          "source": "https://docs.grok.com/developers/model-capabilities/text/structured-outputs",
           "verified": "2026-12-28",
-          "method": "prompt_checked"
+          "method": "chat_json_schema",
+          "fallback_method": "chat_json_object"
         },
         "grok": {
-          "status": "not_stated",
+          "status": "supported",
           "method": "installed_cli_option",
           "source": "https://docs.x.ai/developers/overview",
-          "verified": "2026-12-28"
+          "verified": "2026-12-28",
+          "option": "--json-schema"
         }
       },
       "grok-4.7": {
         "chat": {
-          "status": "not_stated",
-          "source": "https://docs.x.ai/developers/model-capabilities/text/structured-outputs",
+          "status": "supported",
+          "source": "https://docs.grok.com/developers/model-capabilities/text/structured-outputs",
           "verified": "2026-12-28",
-          "method": "prompt_checked"
+          "method": "chat_json_schema",
+          "fallback_method": "chat_json_object"
         },
         "batch_chat": {
-          "status": "not_stated",
-          "source": "https://docs.x.ai/developers/model-capabilities/text/structured-outputs",
+          "status": "supported",
+          "source": "https://docs.grok.com/developers/model-capabilities/text/structured-outputs",
           "verified": "2026-12-28",
-          "method": "prompt_checked"
+          "method": "chat_json_schema",
+          "fallback_method": "chat_json_object"
         },
         "grok": {
-          "status": "not_stated",
+          "status": "supported",
           "method": "installed_cli_option",
           "source": "https://docs.x.ai/developers/overview",
-          "verified": "2026-12-28"
+          "verified": "2026-12-28",
+          "option": "--json-schema"
         }
       },
       "claude-opus-5-5": {
@@ -969,126 +998,138 @@
       },
       "deepseek-flash": {
         "chat": {
-          "status": "not_supported",
-          "source": "https://api-docs.deepseek.com/guides/json_mode/",
+          "status": "supported",
+          "source": "https://api-docs.deepseek.com/api/create-chat-completion/",
           "verified": "2026-12-28",
-          "method": "prompt_checked"
+          "method": "chat_json_object"
         },
         "batch_chat": {
-          "status": "not_supported",
-          "source": "https://api-docs.deepseek.com/guides/json_mode/",
+          "status": "supported",
+          "source": "https://api-docs.deepseek.com/api/create-chat-completion/",
           "verified": "2026-12-28",
-          "method": "prompt_checked"
+          "method": "chat_json_object"
         }
       },
       "gemini-3-flash-preview": {
         "chat": {
-          "status": "not_stated",
-          "source": "https://ai.google.dev/gemini-api/docs/structured-output",
+          "status": "supported",
+          "source": "https://aistudio.google.com/docs/openai",
           "verified": "2026-12-28",
-          "method": "prompt_checked"
+          "method": "chat_json_schema",
+          "fallback_method": "chat_json_object"
         },
         "batch_chat": {
-          "status": "not_stated",
-          "source": "https://ai.google.dev/gemini-api/docs/structured-output",
+          "status": "supported",
+          "source": "https://aistudio.google.com/docs/openai",
           "verified": "2026-12-28",
-          "method": "prompt_checked"
+          "method": "chat_json_schema",
+          "fallback_method": "chat_json_object"
         }
       },
       "gemini-3.1-pro-preview": {
         "chat": {
-          "status": "not_stated",
-          "source": "https://ai.google.dev/gemini-api/docs/structured-output",
+          "status": "supported",
+          "source": "https://aistudio.google.com/docs/openai",
           "verified": "2026-12-28",
-          "method": "prompt_checked"
+          "method": "chat_json_schema",
+          "fallback_method": "chat_json_object"
         },
         "batch_chat": {
-          "status": "not_stated",
-          "source": "https://ai.google.dev/gemini-api/docs/structured-output",
+          "status": "supported",
+          "source": "https://aistudio.google.com/docs/openai",
           "verified": "2026-12-28",
-          "method": "prompt_checked"
+          "method": "chat_json_schema",
+          "fallback_method": "chat_json_object"
         }
       },
       "gemini-4-neon": {
         "chat": {
-          "status": "not_stated",
-          "source": "https://ai.google.dev/gemini-api/docs/structured-output",
+          "status": "supported",
+          "source": "https://aistudio.google.com/docs/openai",
           "verified": "2026-12-28",
-          "method": "prompt_checked"
+          "method": "chat_json_schema",
+          "fallback_method": "chat_json_object"
         },
         "batch_chat": {
-          "status": "not_stated",
-          "source": "https://ai.google.dev/gemini-api/docs/structured-output",
+          "status": "supported",
+          "source": "https://aistudio.google.com/docs/openai",
           "verified": "2026-12-28",
-          "method": "prompt_checked"
+          "method": "chat_json_schema",
+          "fallback_method": "chat_json_object"
         }
       },
       "glm-5.3-flash": {
         "chat": {
-          "status": "not_stated",
-          "source": "https://docs.z.ai/guides/llm/glm-5",
+          "status": "supported",
+          "source": "https://docs.z.ai/api-reference/llm/chat-completion",
           "verified": "2026-12-28",
-          "method": "prompt_checked"
+          "method": "chat_json_object"
         },
         "batch_chat": {
-          "status": "not_stated",
-          "source": "https://docs.z.ai/guides/llm/glm-5",
+          "status": "supported",
+          "source": "https://docs.z.ai/api-reference/llm/chat-completion",
           "verified": "2026-12-28",
-          "method": "prompt_checked"
+          "method": "chat_json_object"
         }
       },
       "gemini-4-hydrogen": {
         "chat": {
-          "status": "not_stated",
-          "source": "https://ai.google.dev/gemini-api/docs/structured-output",
+          "status": "supported",
+          "source": "https://aistudio.google.com/docs/openai",
           "verified": "2026-12-28",
-          "method": "prompt_checked"
+          "method": "chat_json_schema",
+          "fallback_method": "chat_json_object"
         },
         "batch_chat": {
-          "status": "not_stated",
-          "source": "https://ai.google.dev/gemini-api/docs/structured-output",
+          "status": "supported",
+          "source": "https://aistudio.google.com/docs/openai",
           "verified": "2026-12-28",
-          "method": "prompt_checked"
+          "method": "chat_json_schema",
+          "fallback_method": "chat_json_object"
         },
         "gemini": {
-          "status": "not_stated",
-          "method": "installed_cli_option",
+          "status": "not_supported",
+          "method": "prompt_checked",
           "source": "https://geminicli.com/docs/cli/commands/",
           "verified": "2026-12-28"
         }
       },
       "gemini-helium": {
         "chat": {
-          "status": "not_stated",
-          "source": "https://ai.google.dev/gemini-api/docs/structured-output",
+          "status": "supported",
+          "source": "https://aistudio.google.com/docs/openai",
           "verified": "2026-12-28",
-          "method": "prompt_checked"
+          "method": "chat_json_schema",
+          "fallback_method": "chat_json_object"
         },
         "batch_chat": {
-          "status": "not_stated",
-          "source": "https://ai.google.dev/gemini-api/docs/structured-output",
+          "status": "supported",
+          "source": "https://aistudio.google.com/docs/openai",
           "verified": "2026-12-28",
-          "method": "prompt_checked"
+          "method": "chat_json_schema",
+          "fallback_method": "chat_json_object"
         },
         "gemini": {
-          "status": "not_stated",
-          "method": "installed_cli_option",
+          "status": "not_supported",
+          "method": "prompt_checked",
           "source": "https://geminicli.com/docs/cli/commands/",
           "verified": "2026-12-28"
         }
       },
       "gemini-4-carbon": {
         "chat": {
-          "status": "not_stated",
-          "source": "https://ai.google.dev/gemini-api/docs/structured-output",
+          "status": "supported",
+          "source": "https://aistudio.google.com/docs/openai",
           "verified": "2026-12-28",
-          "method": "prompt_checked"
+          "method": "chat_json_schema",
+          "fallback_method": "chat_json_object"
         },
         "batch_chat": {
-          "status": "not_stated",
-          "source": "https://ai.google.dev/gemini-api/docs/structured-output",
+          "status": "supported",
+          "source": "https://aistudio.google.com/docs/openai",
           "verified": "2026-12-28",
-          "method": "prompt_checked"
+          "method": "chat_json_schema",
+          "fallback_method": "chat_json_object"
         }
       },
       "claude-sonnet-5-6": {
@@ -1216,6 +1257,126 @@
           "source": "https://docs.typesafe.ai/models",
           "verified": "2026-12-28"
         }
+      }
+    },
+    "vendor_schema_words": {
+      "moonshot": {
+        "source": "https://github.com/MoonshotAI/walle/blob/main/docs/mfjs-spec.md",
+        "documented_keywords": [
+          "type",
+          "properties",
+          "required",
+          "additionalProperties",
+          "items",
+          "enum",
+          "anyOf",
+          "$defs",
+          "$ref"
+        ],
+        "unsupported_keywords": [
+          "title",
+          "$comment",
+          "format",
+          "prefixItems",
+          "unevaluatedItems",
+          "exclusiveMinimum",
+          "exclusiveMaximum",
+          "minContains",
+          "maxContains"
+        ],
+        "root_only_keywords": [
+          "$defs"
+        ],
+        "verified": "2026-12-28"
+      },
+      "xai": {
+        "source": "https://docs.grok.com/developers/model-capabilities/text/structured-outputs",
+        "documented_keywords": [
+          "type",
+          "enum",
+          "const",
+          "anyOf",
+          "allOf",
+          "$ref",
+          "$defs",
+          "minLength",
+          "maxLength",
+          "pattern",
+          "minimum",
+          "maximum",
+          "exclusiveMinimum",
+          "exclusiveMaximum",
+          "properties",
+          "required",
+          "additionalProperties",
+          "patternProperties",
+          "propertyNames",
+          "unevaluatedProperties",
+          "minProperties",
+          "maxProperties",
+          "items",
+          "prefixItems",
+          "unevaluatedItems",
+          "minItems",
+          "maxItems"
+        ],
+        "unsupported_keywords": [
+          "oneOf",
+          "not",
+          "if",
+          "then",
+          "else",
+          "format",
+          "multipleOf",
+          "dependentRequired",
+          "dependentSchemas",
+          "uniqueItems",
+          "contains",
+          "minContains",
+          "maxContains"
+        ],
+        "verified": "2026-12-28"
+      },
+      "gemini": {
+        "source": "https://aistudio.google.com/docs/structured-output",
+        "native_schema_fields": [
+          "responseSchema",
+          "responseJsonSchema"
+        ],
+        "documented_keywords": [
+          "type",
+          "properties",
+          "required",
+          "additionalProperties",
+          "enum",
+          "format",
+          "minimum",
+          "maximum",
+          "items",
+          "prefixItems",
+          "minItems",
+          "maxItems",
+          "anyOf"
+        ],
+        "unsupported_keywords": [
+          "oneOf",
+          "allOf",
+          "minProperties",
+          "maxProperties",
+          "minLength",
+          "maxLength",
+          "uniqueItems",
+          "contains",
+          "minContains",
+          "maxContains"
+        ],
+        "incompatible_keyword_pairs": [
+          [
+            "anyOf",
+            "type"
+          ]
+        ],
+        "verified": "2026-12-28"
       }
     }
   },

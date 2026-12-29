@@ -3011,12 +3011,13 @@ def _call_once(model, prompt, max_tokens=None, system=None, reasoning=None, sche
             msgs = ([{"role": "system", "content": system}] if system else []) + [{"role": "user", "content": _uc}]
             okw = {"model": raw, "messages": msgs}
             if schema is not None:
-                sk = json_schema_request(_schema_kind(prov), schema, model=raw)
+                _schema_choice = schema_request_choice(_schema_kind(prov), schema, model=raw)
+                sk = dict(_schema_choice["fields"])
                 # `_schema_prompt` is OURS, not the provider's — it carries the shape that json_object mode
                 # cannot express. Sending it as an API parameter would 400; it belongs in the system message,
                 # which is the only channel a compat endpoint has for "which JSON".
                 extra = sk.pop("_schema_prompt", None)
-                _schema_choice = schema_request_choice(_schema_kind(prov), schema, model=raw)
+                sk.pop("_schema_fallback_reason", None)
                 _anthropic_schema_fallback_reason = _schema_choice["reason"]
                 if extra:
                     msgs = ([{"role": "system", "content": ((system + "\n\n") if system else "") + extra}]
@@ -3377,7 +3378,10 @@ def _call_once(model, prompt, max_tokens=None, system=None, reasoning=None, sche
                         continue                          # not sent, so it cannot be what was refused
                     _saved = okw.pop(_rung)
                     if _rung == "response_format" and schema is not None:
-                        _prompt_fallback = json_schema_request("compat", schema)["_schema_prompt"]
+                        from .schema import rejected_schema_retry_fields
+                        _retry_fields = rejected_schema_retry_fields(_schema_kind(prov), raw, "chat", schema)
+                        _prompt_fallback = _retry_fields.pop("_schema_prompt")
+                        okw.update({key: value for key, value in _retry_fields.items() if not key.startswith("_")})
                         _retry_msgs = [dict(message) for message in okw["messages"]]
                         if _retry_msgs and _retry_msgs[0].get("role") == "system":
                             _retry_msgs[0]["content"] += "\n\n" + _prompt_fallback
@@ -3402,7 +3406,7 @@ def _call_once(model, prompt, max_tokens=None, system=None, reasoning=None, sche
                             remember_rejected_vendor_format("openai" if prov == "openai" else "compat", raw, "chat")
                             import sys as _s
                             print(f"[spendguard] {prov}/{raw} rejected response_format ({str(e)[:70]}) — "
-                                  f"sending unenforced; output_contract still validates (full reason on the "
+                                  f"using recorded fallback; output_contract still validates (full reason on the "
                                   f"result under dropped_why).", file=_s.stderr)
                         break
                     except Exception as e2:
@@ -3411,6 +3415,7 @@ def _call_once(model, prompt, max_tokens=None, system=None, reasoning=None, sche
                         okw[_rung] = _saved               # that rung was not the problem — put it back
                         if _rung == "response_format" and schema is not None:
                             okw["messages"] = msgs
+                            raise
                         _last = e2
                 if r is None:
                     raise _last

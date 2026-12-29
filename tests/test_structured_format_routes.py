@@ -89,6 +89,44 @@ def test_unknown_openai_format_rejection_retries_once_and_is_remembered():
     assert schema_request_choice("openai", contract, model=UNKNOWN_OPENAI_MODEL)["enforcement"] == "checked_here"
 
 
+def test_compat_schema_rejection_uses_recorded_json_object_fallback_once():
+    from wire_recorder import _Recorder, WireRecorderValidationRejection, record
+    from spendguard.generate.execution import schema as format_schema
+
+    catalog = model_catalog.catalog_seed_document(read_only=True)
+    model, fact = next((model, routes["chat"]) for model, routes in
+                       catalog["structured_formats"]["routes"].items()
+                       if routes.get("chat", {}).get("method") == "chat_json_schema"
+                       and routes["chat"].get("fallback_method") == "chat_json_object")
+    vendor = catalog["models"][model]["provider"]
+    contract = {"type": "object", "properties": {"value": {"type": "string"}}, "required": ["value"]}
+    format_schema._rejected_vendor_formats.discard(("compat", model, "chat"))
+
+    def refuse_schema(_self, **request):
+        _Recorder.calls += 1
+        _Recorder.seen = request
+        if request.get("response_format", {}).get("type") == "json_schema":
+            raise WireRecorderValidationRejection("response_format schema rejected")
+        message = types.SimpleNamespace(content='{"value":"ok"}')
+        return types.SimpleNamespace(choices=[types.SimpleNamespace(message=message)],
+                                     usage=types.SimpleNamespace(prompt_tokens=1, completion_tokens=1))
+
+    try:
+        with patch.object(_Recorder, "_create", refuse_schema):
+            first_wire, first, first_calls = record(vendor, model, schema=contract,
+                                                    metered_only=True, no_substitution=True)
+            second_wire, second, second_calls = record(vendor, model, schema=contract,
+                                                       metered_only=True, no_substitution=True)
+        assert fact["fallback_method"] == "chat_json_object"
+        assert first_calls == 2 and second_calls == 1
+        assert first.get("error") is None and second.get("error") is None
+        assert first_wire["response_format"] == {"type": "json_object"}
+        assert second_wire["response_format"] == {"type": "json_object"}
+        assert json.dumps(contract) in first_wire["messages"][0]["content"]
+    finally:
+        format_schema._rejected_vendor_formats.discard(("compat", model, "chat"))
+
+
 def test_every_catalogued_text_model_has_sourced_route_facts_and_keeps_vendor_shape():
     catalog = model_catalog.catalog_seed_document(read_only=True)
     routes = catalog["structured_formats"]["routes"]
@@ -126,8 +164,7 @@ def test_every_catalogued_text_model_has_sourced_route_facts_and_keeps_vendor_sh
                 selected = schema_request_choice(kind, everyday_shape, model=model, route=route)
                 if record["provider"] in ("openai", "anthropic") and fact["status"] == "supported":
                     expected = ("checked_here" if case == "map" else
-                                "vendor_and_checked_here" if case in ("annotations", "schema_and_defs") else
-                                None)
+                                "vendor" if case in ("annotations", "schema_and_defs") else None)
                     if expected:
                         assert selected["enforcement"] == expected, (model, route, case, selected)
                     else:
@@ -147,7 +184,8 @@ def test_annotations_and_unenforced_limits_preserve_vendor_shape():
               "type": "object", "properties": {"value": {"type": "integer", "minimum": 1,
                                                        "default": 2}}, "required": ["value"]}
     choice = schema_request_choice("openai", schema, model=model)
-    assert choice["enforcement"] == "vendor_and_checked_here"
+    assert choice["enforcement"] == "vendor"
+    assert "_schema_prompt" not in choice["fields"]
     wire = choice["fields"]["response_format"]["json_schema"]["schema"]
     assert "$schema" not in wire and "default" not in wire["properties"]["value"]
     assert not check_item('{"value":0}', schema)[0]
@@ -230,7 +268,7 @@ def test_plan_cli_format_option_rejection_is_remembered():
 
 def test_claude_and_antigravity_processes_retry_only_rejected_schema_options():
     from spendguard.generate.execution import antigravity_exec, schema as format_schema, subscription_exec
-    from spendguard import config
+    from spendguard.store.configuration import config
     schema = {"type": "object", "properties": {"value": {"type": "string"}},
               "required": ["value"], "nonempty": ["value"]}
     observed = []
@@ -277,7 +315,7 @@ def test_claude_and_antigravity_processes_retry_only_rejected_schema_options():
 
 def test_grok_and_codex_processes_receive_schema_options():
     from spendguard.generate.execution import codex_exec, grok_exec, schema as format_schema
-    from spendguard import config
+    from spendguard.store.configuration import config
     from spendguard.manage.token_operations import token_operations_accessors
     schema = {"type": "object", "properties": {"value": {"type": "string"}},
               "required": ["value"], "nonempty": ["value"]}
@@ -360,6 +398,7 @@ if __name__ == "__main__":
     test_exact_chat_choice_and_unknown_fallback()
     test_optional_null_restore_and_dynamic_map_fallback()
     test_unknown_openai_format_rejection_retries_once_and_is_remembered()
+    test_compat_schema_rejection_uses_recorded_json_object_fallback_once()
     test_every_catalogued_text_model_has_sourced_route_facts_and_keeps_vendor_shape()
     test_annotations_and_unenforced_limits_preserve_vendor_shape()
     test_help_lookup_timeout_or_failure_does_not_hold_up_format_choice()

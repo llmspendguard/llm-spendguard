@@ -43,7 +43,8 @@ from spendguard.store.reference_data import model_catalog  # noqa: E402
 
 _format_routes = model_catalog.catalog_pricing_metadata("structured_formats")["routes"]
 DOCUMENTED_BATCH_MODEL = next(model for model, facts in _format_routes.items()
-                              if facts.get("batch_chat", {}).get("method") == "chat_json_schema")
+                              if facts.get("batch_chat", {}).get("method") == "chat_json_schema"
+                              and model_catalog.model_record(model)["provider"] == "openai")
 
 
 def report_check(name, cond):

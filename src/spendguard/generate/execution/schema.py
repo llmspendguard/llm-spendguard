@@ -26,7 +26,8 @@ _SCHEMA_OPTION_DIAGNOSTICS = ("unknown option", "unrecognized option", "unrecogn
 _rejected_schema_options = set()
 _rejected_vendor_formats = set()
 PLAN_SCHEMA_HELP_TIMEOUT_SECONDS = 2
-_SCHEMA_ANNOTATIONS = frozenset(("$schema", "$id", "title", "default", "examples", "readOnly", "writeOnly", "deprecated"))
+_SCHEMA_ANNOTATIONS = frozenset(("$schema", "$id", "$comment", "title", "description", "default",
+                                 "examples", "readOnly", "writeOnly", "deprecated"))
 _LOCAL_SCHEMA_CONSTRAINTS = frozenset(("minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum",
     "multipleOf", "minLength", "maxLength", "pattern", "minItems", "maxItems", "uniqueItems",
     "minProperties", "maxProperties", "format"))
@@ -162,8 +163,9 @@ def schema_request_choice(kind, schema, name="result", *, model=None, route=None
                 "endpoint": endpoint}
     if (kind, model, route) in _rejected_vendor_formats or fact.get("status") == "not_supported":
         reason = "vendor rejected format for model and route" if (kind, model, route) in _rejected_vendor_formats else "vendor documents format as unsupported"
-        fields = {"_schema_prompt": _FORMAT_PROMPT + json.dumps(schema, ensure_ascii=False),
-                  "_schema_fallback_reason": reason}
+        fields = rejected_schema_retry_fields(kind, model, route, schema) if (kind, model, route) in _rejected_vendor_formats else {
+            "_schema_prompt": _FORMAT_PROMPT + json.dumps(schema, ensure_ascii=False),
+            "_schema_fallback_reason": reason}
         if kind == "anthropic" and output_config:
             fields["output_config"] = dict(output_config)
         return {"fields": fields,
@@ -198,15 +200,89 @@ def schema_request_choice(kind, schema, name="result", *, model=None, route=None
                     "endpoint": endpoint}
         return {"fields": {"_schema_prompt": _FORMAT_PROMPT + json.dumps(schema, ensure_ascii=False)},
                 "enforcement": "checked_here", "reason": why, "endpoint": endpoint}
+    if kind == "compat" and route in ("chat", "batch_chat") and method in ("chat_json_schema", "chat_json_object"):
+        return compat_catalogued_schema_choice(schema, name, model, route, method, endpoint, format_catalog)
     reason = ("unknown format fact for exact model and route" if not fact else
               "format method %s is unavailable on this route" % method)
     fields = {"_schema_prompt": _FORMAT_PROMPT + json.dumps(schema, ensure_ascii=False)}
     return {"fields": fields, "enforcement": "checked_here", "reason": reason, "endpoint": endpoint}
 
 
+def compat_catalogued_schema_choice(schema, name, model, route, method, endpoint, format_catalog):
+    """Apply a compatible endpoint's recorded schema dialect or JSON-object mode."""
+    if method == "chat_json_object":
+        return {"fields": {"response_format": {"type": "json_object"},
+                "_schema_prompt": _FORMAT_PROMPT + json.dumps(schema, ensure_ascii=False)},
+                "enforcement": "checked_here", "reason": "vendor guarantees JSON; schema checked here",
+                "endpoint": endpoint}
+    from ...store.reference_data import model_record
+    provider = (model_record(model) or {}).get("provider")
+    limits = (format_catalog.get("vendor_schema_words") or {}).get(provider) or {}
+    documented = frozenset(limits.get("documented_keywords") or ())
+    unsupported = frozenset(limits.get("unsupported_keywords") or ())
+    removed = []
+    projected = _vendor_schema_projection(schema, documented, unsupported, removed)
+    why = _compat_schema_violation(projected, limits)
+    if why:
+        return {"fields": rejected_schema_retry_fields("compat", model, route, schema),
+                "enforcement": "checked_here", "reason": why, "endpoint": endpoint}
+    fields = {"response_format": {"type": "json_schema", "json_schema": {
+        "name": name, "schema": projected, "strict": True}}}
+    if removed:
+        fields["_schema_prompt"] = _local_schema_rules_prompt(removed)
+    return {"fields": fields, "enforcement": "vendor_and_checked_here" if removed else "vendor",
+            "reason": ", ".join(removed) if removed else None, "endpoint": endpoint}
+
+
 def remember_rejected_vendor_format(kind, model, route):
     """Cache a format rejection after the prompt-only retry succeeds."""
     _rejected_vendor_formats.add((kind, model, route))
+
+
+def rejected_schema_retry_fields(kind, model, route, schema):
+    """The single lower-format retry declared for this route, with the whole schema in its prompt."""
+    from ...store.reference_data import catalog_seed_document
+    formats = (catalog_seed_document(read_only=True) or {}).get("structured_formats") or {}
+    fact = ((formats.get("routes") or {}).get(model) or {}).get(route) or {}
+    fields = {"_schema_prompt": _FORMAT_PROMPT + json.dumps(schema, ensure_ascii=False),
+              "_schema_fallback_reason": "vendor format rejected or schema not expressible"}
+    if kind == "compat" and fact.get("method") == "chat_json_schema" and fact.get("fallback_method") == "chat_json_object":
+        fields["response_format"] = {"type": "json_object"}
+    return fields
+
+
+def _compat_schema_violation(schema, limits, path="$"):
+    """Reject shapes whose meaning the documented vendor subset cannot guarantee."""
+    if not isinstance(schema, dict):
+        return None
+    documented = frozenset(limits.get("documented_keywords") or ())
+    unsupported = frozenset(limits.get("unsupported_keywords") or ())
+    for left, right in limits.get("incompatible_keyword_pairs") or ():
+        if left in schema and right in schema:
+            return "%s combines %s and %s" % (path, left, right)
+    for key, value in schema.items():
+        if key in unsupported or key not in documented:
+            return "%s %s is not vendor-enforced" % (path, key)
+        if key in limits.get("root_only_keywords", ()) and path != "$":
+            return "%s %s must be at schema root" % (path, key)
+        if key == "$ref" and (not isinstance(value, str) or not value.startswith("#/")):
+            return "%s external or root $ref is not vendor-enforced" % path
+        if key in ("properties", "$defs", "definitions", "patternProperties") and isinstance(value, dict):
+            for name, child in value.items():
+                why = _compat_schema_violation(child, limits, "%s.%s" % (path, name))
+                if why:
+                    return why
+        elif key in ("items", "additionalProperties", "propertyNames", "unevaluatedProperties",
+                     "unevaluatedItems") and isinstance(value, dict):
+            why = _compat_schema_violation(value, limits, path + "[]")
+            if why:
+                return why
+        elif key in ("anyOf", "oneOf", "allOf", "prefixItems") and isinstance(value, list):
+            for child in value:
+                why = _compat_schema_violation(child, limits, path)
+                if why:
+                    return why
+    return None
 
 
 def _local_schema_rules_prompt(removed):
@@ -222,21 +298,24 @@ def _vendor_schema_projection(schema, documented, unsupported, removed, path="$"
         if key == "nonempty":
             continue
         if key in _SCHEMA_ANNOTATIONS:
-            removed.append("%s %s" % (path, key))
             continue
         if key in _LOCAL_SCHEMA_CONSTRAINTS and (key in unsupported or key not in documented):
             removed.append("%s %s=%s" % (path, key, json.dumps(value, ensure_ascii=False)))
             continue
-        if key in ("properties", "$defs", "definitions") and isinstance(value, dict):
+        if key in ("properties", "$defs", "definitions", "patternProperties") and isinstance(value, dict):
             result[key] = {name: _vendor_schema_projection(child, documented, unsupported, removed,
                             "%s.%s" % (path, name)) for name, child in value.items()}
-        elif key in ("items", "additionalProperties") and isinstance(value, dict):
+        elif key in ("items", "additionalProperties", "propertyNames", "unevaluatedProperties",
+                     "unevaluatedItems") and isinstance(value, dict):
             result[key] = _vendor_schema_projection(value, documented, unsupported, removed, path + "[]")
-        elif key in ("anyOf", "oneOf", "allOf") and isinstance(value, list):
+        elif key in ("anyOf", "oneOf", "allOf", "prefixItems") and isinstance(value, list):
             result[key] = [_vendor_schema_projection(child, documented, unsupported, removed, path)
                            for child in value]
         else:
             result[key] = value
+    if (schema.get("type") == "object" or "properties" in schema) and schema.get("properties") \
+            and "additionalProperties" not in schema:
+        result["additionalProperties"] = False
     return result
 
 
@@ -258,9 +337,8 @@ def json_schema_request(kind, schema, name="result", *, model=None, output_confi
 
       anthropic → a forced tool for models whose catalog fact permits it; otherwise JSON text output
       openai    → response_format json_schema with strict=True
-      others (OpenAI-compatible: GLM, Kimi, DeepSeek…) → response_format json_object, which guarantees
-                  parseable JSON but NOT the shape — so the local validator still has to run. Claiming
-                  otherwise would be assuming a capability we have not measured on those endpoints.
+      compat    → catalogued json_schema or json_object where the exact route supports it;
+                  local validation remains mandatory.
 
     Enforcement guarantees the KEY exists. It does NOT guarantee the value means anything — `line_start: 0`
     satisfies every strict schema ever written. That is what `nonempty` in output_contract is for.
@@ -444,7 +522,6 @@ def _anthropic_format_schema(schema, *, earlier_rules=False, removed=None, path=
         if key == "nonempty":
             continue
         if key in _SCHEMA_ANNOTATIONS:
-            removed.append("%s %s" % (path, key))
             continue
         if key == "oneOf":
             out["anyOf"] = [_anthropic_format_schema(branch, earlier_rules=earlier_rules,
