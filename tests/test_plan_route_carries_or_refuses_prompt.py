@@ -287,7 +287,13 @@ class PlanRouteCarriesOrRefuses(unittest.TestCase):
                 with self.subTest(lane=lane, work="agentic"):
                     options = {} if lane == "codex" else {"agentic": True}
                     result = agentic[lane](prompt, cwd=self.directory, **options)
-                    self.assert_refused(result, result["prompt_bytes"], result["carrying_limit_bytes"])
+                    if lane == "codex":
+                        self.assertEqual(result["carrying_limit_unit"], "characters")
+                        self.assertIn(f"{result['prompt_chars']} characters", result["error"])
+                        self.assertEqual(result["carrying_limit_chars"],
+                                         lane_registry.lane_spec(lane)["program_limit"]["value"])
+                    else:
+                        self.assert_refused(result, result["prompt_bytes"], result["carrying_limit_bytes"])
                     self.assertGreaterEqual(result["prompt_bytes"], len(prompt))
             self.assertEqual(program.runs(), [])
             if row["several_messages"]:                # carried another way: never as an argument
@@ -538,7 +544,9 @@ class PlanRouteCarriesOrRefuses(unittest.TestCase):
         for lane in unmeasured:
             with self.subTest(lane=lane):
                 self.assertEqual(lane_health.lane_message_limit(lane), (None, "not measured"))
-                self.assertEqual(lane_health.decide_lane_prompt_carriage(lane, "word").limit_source, "not measured")
+                decision = lane_health.decide_lane_prompt_carriage(lane, "word")
+                expected_source = (lane_registry.lane_spec(lane).get("program_limit") or {}).get("source", "not measured")
+                self.assertEqual(decision.limit_source, expected_source)
                 report = self.measure(lane, 20_000, 4, model=LANE_MODELS[lane])
                 self.assertEqual((report["message_limit_bytes"], report["message_limit_source"],
                                   report["last_measurement"]), (None, "not measured", "not measured"))

@@ -11,7 +11,7 @@ from spendguard.generate.execution import vendor_call  # noqa: E402
 from spendguard.manage.admission import billed_ceiling_scope, sample_judging  # noqa: E402
 from spendguard.manage.admission.spend_refusal_error import LaneUnavailableRefusal  # noqa: E402
 
-LANE_WINDOW = 1000
+LANE_WINDOW = 2000
 MODEL_WINDOW = 100000
 SAMPLE_SIZE = 400
 
@@ -23,7 +23,7 @@ def test_gate_batches_fit_catalog_and_lane_and_keep_whole_items():
          mock.patch.object(execution, "judge_lane_prompt_fits", side_effect=lambda model, prompt: len(prompt) < LANE_WINDOW):
         plan = sample_judging._plan_sample_judge_requests("judge", "each output passes", samples,
                                                           billed_ceiling_scope._eval_prompt_fits, {})
-    assert plan["method"] == "chunked" and plan["failure"] is None
+    assert plan["method"] == "chunked" and plan["failure"] is None, plan
     chunks = [request["chunk"] for request in plan["requests"] if request["kind"] == "chunk"]
     assert len(chunks) > 1
     assert [entry["item"] for chunk in chunks for entry in chunk] == samples

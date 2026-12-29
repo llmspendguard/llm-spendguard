@@ -8,6 +8,8 @@ from .execution_accessors import (PROVIDERS, SPENDGUARD_IMPORT_NAME, _GEMINI_REA
                                   GEMINI_DEFAULT_REASONING_TIER,
                                   _split_gemini_reasoning, resolve_unlisted_gemini_tier)
 
+MAX_UTF8_BYTES_PER_CHARACTER = 4
+
 
 def llm_capability_import_names() -> frozenset[str]:
     """Top-level imports that mechanically establish an LLM-calling capability."""
@@ -74,17 +76,25 @@ def provider_base_model(provider):
         return None
 
 
+class SafeInputCharacterBudget(int):
+    """An integer budget that also names the limiting route fact."""
+
+    def __new__(cls, value, limit_source, limit_unit, lane):
+        budget = super().__new__(cls, value)
+        budget.limit_source, budget.limit_unit, budget.lane = limit_source, limit_unit, lane
+        return budget
+
+
 def safe_input_chars(model, intent=None, reply_tokens=8000, prompt_tokens=1500, chars_per_token=3.0):
-    """Max INPUT characters that safely FIT the context window (leaving room for the reply + the prompt scaffold) — so
+    """Max INPUT characters that safely FIT every known route limit (leaving room for the reply + scaffold) — so
     a caller that SEGMENTS its own input (e.g. 7thsense's document comprehender) sizes to the REAL, catalog-sourced
     window instead of a hardcoded guess. When `intent` is given, the MIN context window across the configured candidate
     models (advisor.tiers) is used, so ANY model best-value might pick still fits. Sourced from
-    model_catalog.context_window (the METERED window); a LANE's smaller practical input capacity is a separate, LEARNED
-    axis (resource_state size_ceiling) with the tier-3 fallback behind it — so this is the upper SAFETY bound, not a
-    lane-usage target. Returns None when NO context is known (the caller keeps its own conservative default — never a
-    guessed number). chars_per_token is deliberately conservative (3.0; English prose is ~3.6+), so the estimate never
-    overshoots a real window."""
+    model_catalog.context_window and the plan registry and measurements. Returns None when no bound is known.
+    The integer carries `limit_source`, `limit_unit`, and `lane` for callers that need the basis."""
     from ... import model_catalog as _mc
+    from .lane_health import (lane_message_limit, lane_program_limit, _argument_space_capacities,
+                              lane_size_reference_rows, lane_size_measurement)
     ctxs = []
     cw = _mc.context_window(model)
     if cw:
@@ -99,10 +109,42 @@ def safe_input_chars(model, intent=None, reply_tokens=8000, prompt_tokens=1500, 
                         ctxs.append(int(c))
         except Exception:
             pass
-    if not ctxs:
+    candidates = []
+    if ctxs:
+        usable = max(0, min(ctxs) - int(reply_tokens) - int(prompt_tokens))
+        candidates.append((int(usable * float(chars_per_token)), "model context window", "tokens"))
+    try:
+        provider = provider_for(model)
+    except ValueError:
+        provider = None
+    lane_name, row = next(((lane, row) for lane, row in lane_size_reference_rows()
+                           if row["provider"] == provider), (None, None))
+    if lane_name:
+        scaffold_chars = int(prompt_tokens * float(chars_per_token))
+        char_limit, char_source = lane_program_limit(lane_name)
+        if char_limit is not None:
+            candidates.append((max(0, char_limit - scaffold_chars), char_source, "characters"))
+        measured = lane_size_measurement(lane_name)
+        if measured.get("prompt_limit_bytes"):
+            candidates.append((max(0, measured["prompt_limit_bytes"] // MAX_UTF8_BYTES_PER_CHARACTER
+                                   - scaffold_chars),
+                               f"measured {measured.get('prompt_limit_measured_at')} over several messages",
+                               "UTF-8 bytes"))
+        byte_limit, byte_source = lane_message_limit(lane_name)
+        if byte_limit is not None and not row.get("several_messages"):
+            candidates.append((max(0, byte_limit // MAX_UTF8_BYTES_PER_CHARACTER - scaffold_chars),
+                               byte_source, "UTF-8 bytes"))
+        if row.get("completion_prompt_argument"):
+            total, single = _argument_space_capacities()
+            for bound, source in ((total, "operating system argument space"),
+                                  (single, "operating system single argument")):
+                if bound is not None:
+                    candidates.append((max(0, bound // MAX_UTF8_BYTES_PER_CHARACTER - scaffold_chars),
+                                       source, "UTF-8 bytes"))
+    if not candidates:
         return None
-    usable = max(0, min(ctxs) - int(reply_tokens) - int(prompt_tokens))
-    return int(usable * float(chars_per_token))
+    value, source, unit = min(candidates, key=lambda candidate: candidate[0])
+    return SafeInputCharacterBudget(value, source, unit, lane_name)
 
 
 def _sdk_client_max_retries(timeout_s):

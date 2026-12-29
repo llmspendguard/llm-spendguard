@@ -23,6 +23,7 @@ Each row (a plain dict — pure data, no imports of adapters/lanes so this stays
   message_limit_bytes — UTF-8 bytes of caller text one message of this route carries whole; None = never measured.
                 Setting lane_carrying.message_limit_bytes and a dated measurement both take precedence.
   message_limit_evidence — where that number comes from; '' when there is none.
+  program_limit — documented ceiling in the program's own unit, independent of message bytes and model tokens.
   several_messages — whether the executor can carry one prompt as several messages of one conversation.
   login       — the exact activation step init / doctor / lanes print when the lane is not ready (prose).
   relogin_cmd — the ONE copy-pasteable shell command that re-authenticates a lane that was working and logged OUT
@@ -45,6 +46,13 @@ def _home_path(*parts):
 # 2026-12-24 all stop there. It adds 418 bytes of its own around the text, so 191,582 fit; 1,582 of those stay unused
 # because that wrapper holds text whose length varies (local time, model name).
 AGY_MESSAGE_LIMIT_BYTES_DEFAULT = 190_000
+CODEX_TURN_TEXT_CHARACTER_LIMIT = 1_048_576
+CODEX_TURN_TEXT_LIMIT_SOURCE = ("https://github.com/openai/codex/blob/rust-v0.160.1/"
+                                "codex-rs/protocol/src/user_input.rs")
+CODEX_TURN_TEXT_ENFORCEMENT_SOURCE = ("https://github.com/openai/codex/blob/rust-v0.160.1/"
+                                      "codex-rs/app-server/src/request_processors/turn_processor.rs")
+CODEX_EXEC_STDIN_SOURCE = ("https://github.com/openai/codex/blob/rust-v0.160.1/"
+                           "codex-rs/exec/src/lib.rs")
 
 LANES = [
     {"lane": "claude-code", "provider": "anthropic", "exec": "subscription_exec", "kind": "cli",
@@ -62,6 +70,11 @@ LANES = [
      "completion_prompt_argument": False, "agentic_prompt_argument": True,
      "system_argument": False,
      "message_limit_bytes": None, "message_limit_evidence": "", "several_messages": False,
+     "program_limit": {"value": CODEX_TURN_TEXT_CHARACTER_LIMIT, "unit": "characters",
+                       "version": "0.160.1", "source": CODEX_TURN_TEXT_LIMIT_SOURCE,
+                       "enforcement_source": CODEX_TURN_TEXT_ENFORCEMENT_SOURCE,
+                       "stdin_source": CODEX_EXEC_STDIN_SOURCE,
+                       "executable": "codex", "executable_env": "SPENDGUARD_CODEX_BIN"},
      "creds": (_home_path(".codex", "auth.json"),), "keychain": None, "probe_tier": None,
      "reasoning": {"style": "param", "levels": ("none", "low", "medium", "high", "xhigh", "max"), "default": None},
      "login": "run `codex` and sign in with your ChatGPT account (not an API key)",

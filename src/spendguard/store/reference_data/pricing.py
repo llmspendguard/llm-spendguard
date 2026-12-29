@@ -443,6 +443,21 @@ class PriceUnknownError(KeyError):
     """No authoritative catalog price or unambiguous breadth price exists."""
 
 
+class PriceRateMissingError(PriceUnknownError):
+    """The model has a card, but the requested rate is not published."""
+
+    def __init__(self, model, rate):
+        self.model, self.rate = model, rate
+        super().__init__(f"price card for {model!r} lacks {rate!r}: missing rate, not missing model")
+
+
+class EstimatedBatchTokenCost(float):
+    """Numeric estimate with an explicit basis when a Batch rate is absent."""
+
+    is_estimate = True
+    rate_basis = "realtime_upper_bound_for_unknown_batch"
+
+
 CATALOG_RATE_INTERVAL_SELECTION_FIELDS = frozenset(("valid_from", "valid_until"))
 
 
@@ -559,15 +574,19 @@ def price(model: str, provider: str = None, *, as_of=None) -> dict:
 
 
 def _cost(model, in_tok, out_tok, cached_in_tok, batch, provider=None, cache_creation_tok=0):
-    return price_card_token_cost(price(model, provider), in_tok, out_tok, cached_in_tok, batch, cache_creation_tok)
+    return price_card_token_cost(price(model, provider), in_tok, out_tok, cached_in_tok, batch,
+                                 cache_creation_tok, model=model)
 
 
 _GENUINE_PRICING_COST = _cost
 
 
-def price_card_token_cost(p, in_tok, out_tok, cached_in_tok, batch, cache_creation_tok=0):
+def price_card_token_cost(p, in_tok, out_tok, cached_in_tok, batch, cache_creation_tok=0, model=None):
     """Apply the canonical token cost formula to a resolved price card."""
     if batch:
+        for rate in ("batch_in", "batch_out"):
+            if p.get(rate) is None:
+                raise PriceRateMissingError(model or p.get("model"), rate)
         pin, pout = p["batch_in"], p["batch_out"]
         # THE SECOND COPY OF AN INVENTED RATE, and the more consequential one: this function prices ACTUAL
         # billed usage into the ledger, not a projection. It read `cached_in * 0.5` — the same unsourced
@@ -669,7 +688,12 @@ _GENUINE_REALTIME_COST = realtime_cost
 
 def estimate(model: str, n: int, avg_in: int, avg_out: int, batch: bool = True) -> float:
     """Pre-flight cost ($) for `n` requests of `avg_in`/`avg_out` tokens each."""
-    return _cost(model, n * avg_in, n * avg_out, 0, batch=batch)
+    try:
+        return _cost(model, n * avg_in, n * avg_out, 0, batch=batch)
+    except PriceRateMissingError:
+        if not batch:
+            raise
+        return EstimatedBatchTokenCost(_cost(model, n * avg_in, n * avg_out, 0, batch=False))
 
 
 def verify_pricing():
