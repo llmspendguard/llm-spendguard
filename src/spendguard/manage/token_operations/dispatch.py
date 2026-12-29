@@ -1141,6 +1141,68 @@ class _MeasuredMachineMemoryGuard:
         waiting = False
         reservation_id = uuid.uuid4().hex
         expected, estimated = estimated_machine_program_footprint_bytes(plan, kind)
+        owner_birth = (owner_created if owner_created is not None
+                       else psutil.Process(os.getpid()).create_time())
+
+        def attempt_paced_machine_memory_reservation(waiting, max_delay, remaining):
+            state = _read_machine_memory_state()
+            reservations = _live_machine_memory_reservations(state, psutil.Process)
+            available = psutil.virtual_memory().available
+            outstanding = sum(max(0, int(row["expected"]) - int(row.get("present") or 0))
+                              for row in reservations.values())
+            waiters = _live_machine_memory_reservations(
+                {"reservations": state.get("waiters")}, psutil.Process)
+            now = time.time()
+            fits = not reservations or available >= expected + outstanding
+            poll = DISPATCH_MEMORY_WAIT_POLL_S
+            if not fits and reservation_id not in waiters:
+                waiters[reservation_id] = {"plan": plan, "kind": kind,
+                                           "until": now + max(0, max_delay - (time.monotonic() - started)),
+                                           "owner_pid": os.getpid(),
+                                           "owner_created": owner_birth}
+                waiting = True
+            paced = False
+            if not fits and waiting:
+                earliest = min(float(row["until"]) for row in waiters.values())
+                deadline_budget = min(max(0, earliest - now), max(0, remaining - poll))
+                pace = (min(poll, deadline_budget / len(waiters)) if deadline_budget
+                        else min(poll, DISPATCH_MEMORY_SAMPLE_INTERVAL_S,
+                                 max(0, remaining - poll) / len(waiters)))
+                release_at = earliest - len(waiters) * poll
+                last_forced = min(now, float(state.get("last_forced_memory_start_at") or 0))
+                paced = (now >= release_at and now >= last_forced + pace and
+                         reservation_id == min(waiters, key=lambda key: waiters[key]["until"]))
+                poll = min(poll, pace)
+            if fits or paced:
+                if waiting:
+                    waiters.pop(reservation_id, None)
+                    state["waiters"] = waiters
+                if paced:
+                    state["last_forced_memory_start_at"] = now
+                if waiting:
+                    print("[spendguard] warning: starting plan program after memory wait",
+                          file=sys.stderr)
+                elif available < expected + outstanding:
+                    print("[spendguard] warning: starting plan program with little available memory",
+                          file=sys.stderr)
+                reservations[reservation_id] = {
+                    "expected": expected, "present": 0, "owner_pid": os.getpid(),
+                    "owner_created": owner_birth,
+                    "plan": plan, "kind": kind, "estimated": estimated}
+                state["reservations"] = reservations
+                config.update_json(_machine_memory_state_path(), lambda _old, snapshot=state: snapshot,
+                                   reason="reserve-plan-program-memory")
+                self.wait_reason = None
+                with self._local_condition:
+                    self._local_held += 1
+                return True, waiting, poll
+            if self.wait_reason is None:
+                self.wait_reason = "waiting for machine memory"
+            state["waiters"] = waiters
+            config.update_json(_machine_memory_state_path(), lambda _old, snapshot=state: snapshot,
+                               reason="wait-for-plan-program-memory")
+            return False, waiting, poll
+
         try:
             while True:
                 remaining = float(timeout) - (time.monotonic() - started)
@@ -1148,51 +1210,15 @@ class _MeasuredMachineMemoryGuard:
                     return False
                 coordinator = _acquire_xp(DISPATCH_MACHINE_MEMORY_KEY + ":state", 1, remaining)
                 try:
-                    state = _read_machine_memory_state()
-                    reservations = _live_machine_memory_reservations(state, psutil.Process)
-                    available = psutil.virtual_memory().available
-                    outstanding = sum(max(0, int(row["expected"]) - int(row.get("present") or 0))
-                                      for row in reservations.values())
                     max_delay = min(max(0, _limit("memory_max_delay_s", DISPATCH_MEMORY_MAX_DELAY_S)),
                                     max(0, float(timeout) - DISPATCH_MEMORY_WAIT_POLL_S))
-                    waited_long_enough = time.monotonic() - started >= max_delay
-                    fits = (not reservations or estimated or waited_long_enough or
-                            available >= expected + outstanding)
-                    if fits:
-                        if waiting:
-                            waiters = dict(state.get("waiters") or {})
-                            waiters.pop(reservation_id, None)
-                            state["waiters"] = waiters
-                        if available < expected + outstanding:
-                            print("[spendguard] warning: starting plan program with little available memory",
-                                  file=sys.stderr)
-                        reservations[reservation_id] = {
-                            "expected": expected, "present": 0, "owner_pid": os.getpid(),
-                            "owner_created": owner_created if owner_created is not None
-                                             else psutil.Process(os.getpid()).create_time(),
-                            "plan": plan, "kind": kind, "estimated": estimated}
-                        state["reservations"] = reservations
-                        config.update_json(_machine_memory_state_path(), lambda _old, snapshot=state: snapshot,
-                                           reason="reserve-plan-program-memory")
-                        self.wait_reason = None
-                        with self._local_condition:
-                            self._local_held += 1
-                        break
-                    if self.wait_reason is None:
-                        self.wait_reason = "waiting for machine memory"
-                        print("[spendguard] waiting for machine memory before plan program starts",
-                              file=sys.stderr)
-                    if not waiting:
-                        waiters = dict(state.get("waiters") or {})
-                        waiters[reservation_id] = {"plan": plan, "kind": kind,
-                                                   "until": time.time() + max_delay + DISPATCH_MEMORY_WAIT_POLL_S}
-                        state["waiters"] = waiters
-                        config.update_json(_machine_memory_state_path(), lambda _old, snapshot=state: snapshot,
-                                           reason="wait-for-plan-program-memory")
-                        waiting = True
+                    admitted, waiting, poll = attempt_paced_machine_memory_reservation(
+                        waiting, max_delay, remaining)
                 finally:
                     coordinator.release()
-                time.sleep(min(remaining, DISPATCH_MEMORY_WAIT_POLL_S))
+                if admitted:
+                    break
+                time.sleep(min(remaining, poll))
             stopped = threading.Event()
             observed = [0]
             program_pid = [None]

@@ -4,6 +4,9 @@ align_test_startup_home(prefix="sg-plan-memory-probe-")
 
 from types import SimpleNamespace
 from unittest.mock import patch
+from contextlib import contextmanager
+import copy
+import io
 import multiprocessing
 import os
 import statistics
@@ -39,6 +42,112 @@ STANDIN_LANE_KEY = f"lane:{STANDIN_LANE_NAME}"
 STANDIN_MEASURED_PLAN_NAME = "standin-measured"
 STANDIN_PEER_PLAN_NAME = "standin-peer"
 STANDIN_OUTCOME_KEY = "lane:standin-outcome-cost"
+STANDIN_BURST_CALLERS = 4
+STANDIN_BURST_FREE_SLOTS = 2
+STANDIN_BURST_FORCED_FREE_SLOTS = 1
+STANDIN_BURST_TIMEOUT_S = 4
+STANDIN_CLOCK_ORIGIN_S = 100
+STANDIN_CLOCK_RELEASE_S = 0.5
+STANDIN_OWNER_CREATED_S = 1
+
+
+@contextmanager
+def standin_shared_memory_clock(footprint, available):
+    clock = [float(STANDIN_CLOCK_ORIGIN_S)]
+    state = {}
+    free = [available]
+
+    def store_memory_state(_path, transform, **_kwargs):
+        updated = transform(copy.deepcopy(state))
+        state.clear()
+        state.update(updated)
+        return updated
+
+    fake_process = lambda _pid: SimpleNamespace(create_time=lambda: STANDIN_OWNER_CREATED_S)
+    fake_slot = lambda *_args, **_kwargs: SimpleNamespace(release=lambda: None)
+    fake_time = SimpleNamespace(time=lambda: clock[0], monotonic=lambda: clock[0],
+                                sleep=lambda seconds: clock.__setitem__(0, clock[0] + seconds))
+    with patch.object(dispatch, "time", fake_time), \
+            patch.object(dispatch, "estimated_machine_program_footprint_bytes", return_value=footprint), \
+            patch.object(dispatch, "_read_machine_memory_state", side_effect=lambda: copy.deepcopy(state)), \
+            patch.object(dispatch, "_acquire_xp", side_effect=fake_slot), \
+            patch("spendguard.store.configuration.config.update_json", side_effect=store_memory_state), \
+            patch("psutil.Process", side_effect=fake_process), \
+            patch("psutil.virtual_memory", side_effect=lambda: SimpleNamespace(available=free[0])):
+        yield clock, state, free, fake_time
+
+
+def test_estimated_footprint_waits_for_reported_memory_to_clear():
+    guard = dispatch._MeasuredMachineMemoryGuard()
+    with standin_shared_memory_clock((STANDIN_GIB, True), STANDIN_GIB) as (clock, state, free, fake_time):
+        assert guard.reserve_machine_memory(STANDIN_BURST_TIMEOUT_S)
+        assert next(iter(state["reservations"].values()))["estimated"] is True
+        guard._publish_machine_memory_progress(guard._held_slots.stack[-1][0], STANDIN_GIB)
+        free[0] = 0
+        original_sleep = fake_time.sleep
+        released = [False]
+
+        def release_reported_program(seconds):
+            original_sleep(seconds)
+            if clock[0] >= STANDIN_CLOCK_ORIGIN_S + STANDIN_CLOCK_RELEASE_S and not released[0]:
+                released[0] = True
+                guard.free_machine_memory()
+                free[0] = STANDIN_GIB
+
+        fake_time.sleep = release_reported_program
+        warning = io.StringIO()
+        with patch.object(dispatch.sys, "stderr", warning):
+            assert guard.reserve_machine_memory(STANDIN_BURST_TIMEOUT_S)
+        assert released[0]
+        assert warning.getvalue().count("warning:") == 1
+        assert next(iter(state["reservations"].values()))["estimated"] is True
+        guard.free_machine_memory()
+
+
+def test_forced_memory_start_uses_waiter_deadlines_and_shared_pacing():
+    guard = dispatch._MeasuredMachineMemoryGuard()
+    with standin_shared_memory_clock((STANDIN_GIB, False), 0) as (clock, state, _free, _fake_time):
+        state["reservations"] = {"running": {"expected": STANDIN_GIB, "present": STANDIN_GIB,
+                                              "owner_pid": os.getpid(),
+                                              "owner_created": STANDIN_OWNER_CREATED_S}}
+        maximum = STANDIN_BURST_TIMEOUT_S - dispatch.DISPATCH_MEMORY_WAIT_POLL_S
+        state["waiters"] = {str(index): {"until": clock[0] + maximum +
+                                         dispatch.DISPATCH_MEMORY_WAIT_POLL_S,
+                                         "owner_pid": os.getpid(),
+                                         "owner_created": STANDIN_OWNER_CREATED_S}
+                            for index in range(STANDIN_BURST_CALLERS - 1)}
+        warning = io.StringIO()
+        with patch.object(dispatch.sys, "stderr", warning):
+            assert guard.reserve_machine_memory(STANDIN_BURST_TIMEOUT_S)
+        assert clock[0] < STANDIN_CLOCK_ORIGIN_S + maximum
+        assert state["last_forced_memory_start_at"] == clock[0]
+        assert warning.getvalue().count("warning:") == 1
+        first_start = clock[0]
+        second_warning = io.StringIO()
+        with patch.object(dispatch, "_limit", return_value=0), \
+                patch.object(dispatch.sys, "stderr", second_warning):
+            assert guard.reserve_machine_memory(STANDIN_BURST_TIMEOUT_S)
+        assert clock[0] >= first_start + dispatch.DISPATCH_MEMORY_SAMPLE_INTERVAL_S
+        assert second_warning.getvalue().count("warning:") == 1
+        guard.free_machine_memory()
+        guard.free_machine_memory()
+
+
+def test_crowded_waiters_shorten_pacing_to_keep_the_deadline():
+    guard = dispatch._MeasuredMachineMemoryGuard()
+    crowded_waiters = 1 + int(STANDIN_BURST_TIMEOUT_S / dispatch.DISPATCH_MEMORY_SAMPLE_INTERVAL_S)
+    with standin_shared_memory_clock((STANDIN_GIB, False), 0) as (clock, state, _free, _fake_time):
+        state["reservations"] = {"running": {"expected": STANDIN_GIB, "present": STANDIN_GIB,
+                                              "owner_pid": os.getpid(),
+                                              "owner_created": STANDIN_OWNER_CREATED_S}}
+        state["waiters"] = {str(index): {"until": clock[0] + STANDIN_BURST_TIMEOUT_S,
+                                         "owner_pid": os.getpid(),
+                                         "owner_created": STANDIN_OWNER_CREATED_S}
+                            for index in range(crowded_waiters - 1)}
+        with patch.object(dispatch.sys, "stderr", io.StringIO()):
+            assert guard.reserve_machine_memory(STANDIN_BURST_TIMEOUT_S)
+        assert clock[0] < STANDIN_CLOCK_ORIGIN_S + dispatch.DISPATCH_MEMORY_SAMPLE_INTERVAL_S
+        guard.free_machine_memory()
 
 
 def test_running_program_memory_is_not_counted_twice():
@@ -185,6 +294,84 @@ def test_multiple_programs_fit_remaining_memory():
             assert child.exitcode == 0, child.exitcode
 
 
+def standin_burst_memory_child(start, release, results, running, running_lock, estimated, free_slots):
+    from spendguard.store.configuration import config
+
+    def reported_free_memory():
+        with running_lock:
+            count = running.value
+        return SimpleNamespace(available=max(0, free_slots - count) * STANDIN_GIB)
+
+    original_update = config.update_json
+    waited = [False]
+    reserved_forced_at = [None]
+
+    def record_memory_wait(path, transform, **kwargs):
+        if kwargs.get("reason") == "wait-for-plan-program-memory":
+            waited[0] = True
+        if kwargs.get("reason") == "reserve-plan-program-memory":
+            reserved_forced_at[0] = transform({}).get("last_forced_memory_start_at")
+        return original_update(path, transform, **kwargs)
+
+    guard = dispatch._MeasuredMachineMemoryGuard()
+    warning = io.StringIO()
+    with patch.object(dispatch, "estimated_machine_program_footprint_bytes",
+                      return_value=(STANDIN_GIB, estimated)), \
+            patch.object(config, "update_json", side_effect=record_memory_wait), \
+            patch("psutil.virtual_memory", side_effect=reported_free_memory), \
+            patch.object(dispatch.sys, "stderr", warning):
+        start.wait()
+        admitted = guard.reserve_machine_memory(STANDIN_BURST_TIMEOUT_S)
+        if admitted:
+            with running_lock:
+                running.value += 1
+            guard._publish_machine_memory_progress(guard._held_slots.stack[-1][0], STANDIN_GIB)
+        results.put((admitted, waited[0], reserved_forced_at[0], warning.getvalue().count("warning:")))
+        release.wait(STANDIN_BURST_TIMEOUT_S * STANDIN_BURST_CALLERS)
+        if admitted:
+            guard.free_machine_memory()
+            with running_lock:
+                running.value -= 1
+
+
+def run_standin_burst_programs(estimated, free_slots):
+    context = multiprocessing.get_context("spawn")
+    start, release = context.Event(), context.Event()
+    results = context.Queue()
+    running, running_lock = context.Value("i", 0), context.Lock()
+    children = [context.Process(target=standin_burst_memory_child,
+                                args=(start, release, results, running, running_lock,
+                                      estimated, free_slots)) for _ in range(STANDIN_BURST_CALLERS)]
+    try:
+        for child in children:
+            child.start()
+        start.set()
+        outcome = [results.get(timeout=STANDIN_BURST_TIMEOUT_S * STANDIN_BURST_CALLERS)
+                   for _ in children]
+        assert all(row[0] for row in outcome), outcome
+        return outcome
+    finally:
+        release.set()
+        for child in children:
+            child.join(STANDIN_BURST_TIMEOUT_S)
+            assert child.exitcode == 0, child.exitcode
+
+
+def test_real_process_estimated_burst_waits_before_starting():
+    outcome = run_standin_burst_programs(True, STANDIN_BURST_FREE_SLOTS)
+    assert sum(row[1] for row in outcome) >= STANDIN_BURST_CALLERS - STANDIN_BURST_FREE_SLOTS
+    assert all(row[3] == int(row[1]) for row in outcome), outcome
+
+
+def test_real_process_forced_burst_uses_shared_start_record():
+    outcome = run_standin_burst_programs(False, STANDIN_BURST_FORCED_FREE_SLOTS)
+    assert sum(row[1] for row in outcome) >= STANDIN_BURST_CALLERS - STANDIN_BURST_FORCED_FREE_SLOTS
+    forced_starts = [row[2] for row in outcome if row[1]]
+    assert all(stamp is not None for stamp in forced_starts), outcome
+    assert len(set(forced_starts)) == len(forced_starts), outcome
+    assert all(row[3] == int(row[1]) for row in outcome), outcome
+
+
 def standin_shared_plan_child(key, true_limit, active, active_lock, results):
     accepted = refused = 0
     count_lock = threading.Lock()
@@ -303,11 +490,16 @@ if __name__ == "__main__":
     failures = []
     for test_case in (test_running_program_memory_is_not_counted_twice,
                       test_large_past_program_does_not_block_first_new_program,
+                      test_estimated_footprint_waits_for_reported_memory_to_clear,
+                      test_forced_memory_start_uses_waiter_deadlines_and_shared_pacing,
+                      test_crowded_waiters_shorten_pacing_to_keep_the_deadline,
                       test_failed_probe_gap_grows_beyond_current_window,
                       test_changed_limit_is_found_within_probe_wait,
                       test_recent_kind_specific_sizes_and_peer_estimate,
                       test_memory_wait_reason_appears_in_shared_status,
                       test_multiple_programs_fit_remaining_memory,
+                      test_real_process_estimated_burst_waits_before_starting,
+                      test_real_process_forced_burst_uses_shared_start_record,
                       test_shared_plan_trial_across_programs,
                       test_outcome_recording_cost_with_twenty_programs,
                       test_fifty_sampler_cpu_cost):
