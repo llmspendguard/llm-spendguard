@@ -287,12 +287,12 @@ def test_separate_programs_share_the_same_observed_admission():
 def test_measured_memory_admission_uses_footprint():
     assert dispatch.measured_machine_admission_capacity(
         STANDIN_AVAILABLE_MEMORY_UNITS, STANDIN_PROGRAM_MEMORY_UNITS) == STANDIN_MEMORY_SLOTS
-    assert dispatch.measured_machine_admission_capacity(STANDIN_AVAILABLE_MEMORY_UNITS, None) == 1
+    assert dispatch.measured_machine_admission_capacity(STANDIN_AVAILABLE_MEMORY_UNITS, None) is None
     assert dispatch.measured_machine_admission_capacity(
         STANDIN_LOW_MEMORY_UNITS, STANDIN_PROGRAM_MEMORY_UNITS) == 0
 
 
-def test_memory_guard_refuses_program_beyond_measured_free_memory():
+def test_memory_guard_starts_program_after_bounded_memory_wait():
     guard = dispatch._MeasuredMachineMemoryGuard()
     held = 0
     with patch.object(dispatch, "_xp_off", return_value=True), \
@@ -305,7 +305,8 @@ def test_memory_guard_refuses_program_beyond_measured_free_memory():
             for _ in range(STANDIN_MEMORY_SLOTS):
                 assert guard.reserve_machine_memory(1)
                 held += 1
-            assert not guard.reserve_machine_memory(STANDIN_EXHAUSTED_MEMORY_WAIT_S)
+            assert guard.reserve_machine_memory(STANDIN_EXHAUSTED_MEMORY_WAIT_S)
+            held += 1
             assert guard._local_held == held
         finally:
             for _ in range(held):
@@ -336,7 +337,7 @@ def test_program_memory_reservation_lives_through_child_exit():
     child = SimpleNamespace(poll=lambda: 0)
     reservation = object()
     guard = SimpleNamespace(
-        reserve_machine_memory=lambda timeout: events.append("admitted") or True,
+        reserve_machine_memory=lambda timeout, **kwargs: events.append("admitted") or True,
         take_machine_memory_reservation=lambda launched: reservation if launched is child else None,
         release_detached_machine_memory_reservation=lambda held: events.append(("released", held)),
         track_machine_memory_watcher=lambda watcher: None,
@@ -348,7 +349,7 @@ def test_program_memory_reservation_lives_through_child_exit():
     def immediate_observer(*, target, args, daemon):
         return SimpleNamespace(start=lambda: target(*args))
 
-    with patch.object(process_group_reaper, "machine_guard_for_lane_program", return_value=guard), \
+    with patch.object(dispatch, "machine_guard_for_lane_program", return_value=guard), \
             patch.object(process_group_reaper.subprocess, "Popen", return_value=child), \
             patch.object(process_group_reaper, "record_owned_lane_group", return_value=None), \
             patch.object(process_group_reaper.threading, "Thread", side_effect=immediate_observer):
@@ -417,8 +418,8 @@ def test_allowance_refusal_waits_for_declared_reset():
         clock[0] += delay
 
     proof = lane_recovery.LaneRecoveryProof(STANDIN_LANE)
-    with patch.object(lane_recovery.time, "time", side_effect=lambda: clock[0]), \
-            patch.object(lane_recovery.time, "monotonic", side_effect=lambda: clock[0]):
+    with patch.object(lane_recovery, "time", SimpleNamespace(time=lambda: clock[0],
+                                                              monotonic=lambda: clock[0])):
         result = lane_recovery.retry_free_lane(standin_call, proof, deadline=STANDIN_DEADLINE,
                                                wait_for_retry=advance_clock)
     assert result["text"] == "accepted"
@@ -492,7 +493,7 @@ if __name__ == "__main__":
     test_waiting_call_probes_above_a_learned_limit_before_deadline()
     test_separate_programs_share_the_same_observed_admission()
     test_measured_memory_admission_uses_footprint()
-    test_memory_guard_refuses_program_beyond_measured_free_memory()
+    test_memory_guard_starts_program_after_bounded_memory_wait()
     test_two_refusals_then_acceptance_is_one_call_with_three_tries()
     test_allowance_refusal_waits_for_declared_reset()
     test_direct_provider_allowance_refusal_is_not_resent()

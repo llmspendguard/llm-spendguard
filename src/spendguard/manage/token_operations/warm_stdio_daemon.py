@@ -639,7 +639,7 @@ class _WarmStdioJsonRpcDaemon:
             try:
                 spawn_started = time.monotonic()
                 from .process_group_reaper import spawn_recorded_lane_process
-                p = spawn_recorded_lane_process(cmd, lane=self._LANE_LABEL, workdir=_SAFE_CWD,
+                p = spawn_recorded_lane_process(cmd, lane=self._LANE_LABEL, kind="agent", workdir=_SAFE_CWD,
                                  stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=warm_stderr_archive,
                                  bufsize=0, cwd=_SAFE_CWD,
                                  start_new_session=hasattr(os, "killpg") and hasattr(os, "getpgid"),

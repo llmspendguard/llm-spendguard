@@ -99,10 +99,11 @@ def test_lane_spawn_boundaries_record_and_export_provenance():
 
 def test_lane_owner_is_recorded_before_memory_watcher_starts():
     from types import SimpleNamespace
+    from spendguard.manage.token_operations import dispatch
     from spendguard.manage.token_operations import process_group_reaper
 
     events = []
-    guard = SimpleNamespace(reserve_machine_memory=lambda *_: True,
+    guard = SimpleNamespace(reserve_machine_memory=lambda *_, **__: True,
                             free_machine_memory=lambda: events.append("free"),
                             take_machine_memory_reservation=lambda child: None,
                             track_machine_memory_watcher=lambda watcher: None)
@@ -115,7 +116,7 @@ def test_lane_owner_is_recorded_before_memory_watcher_starts():
             events.append("watcher")
 
     child = SimpleNamespace(pid=TEST_ROOT)
-    with patch.object(process_group_reaper, "machine_guard_for_lane_program", return_value=guard), \
+    with patch.object(dispatch, "machine_guard_for_lane_program", return_value=guard), \
             patch.object(process_group_reaper.subprocess, "Popen", return_value=child), \
             patch.object(process_group_reaper.threading, "Thread", StandinWatcher), \
             patch.object(process_group_reaper, "record_owned_lane_group",

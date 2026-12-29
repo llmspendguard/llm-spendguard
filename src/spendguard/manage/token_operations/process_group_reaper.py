@@ -10,7 +10,6 @@ import time
 import threading
 
 from .lane_orphan_provenance import LANE_OWNER_MARKER_ENV, record_owned_lane_group
-from .dispatch import machine_guard_for_lane_program, release_lane_program_memory_when_exited
 PROCESS_GROUP_LIVENESS_PROBE_SIGNAL = 0
 PROCESS_GROUP_FORCE_KILL_SIGNAL = getattr(signal, "SIGKILL", signal.SIGTERM)
 LANE_GROUP_TERMINATE_GRACE_S = 1.0
@@ -72,19 +71,24 @@ def process_group_gone_after_permission_denied(process_group_id, owned_child):
     return False
 
 
-def spawn_recorded_lane_process(command, *, lane, workdir=None, owning_journal=None, admit_spawn=None, **kwargs):
+def spawn_recorded_lane_process(command, *, lane, kind="one-shot", workdir=None, owning_journal=None,
+                                admit_spawn=None, **kwargs):
     """Spawn a session leader with durable and inherited owner provenance.
 
+    The work kind selects a separate measured memory history for one-shot calls and agent jobs.
     owning_journal ({"state_path", "terminal_states"}) names a journal that adopts this process as its owner,
     so the group stays owned after a short-lived launcher exits and until that journal is terminal.
     """
+    from .dispatch import machine_guard_for_lane_program, release_lane_program_memory_when_exited
     child_env = dict(kwargs.pop("env", None) or os.environ)
+    owner_created = psutil.Process(os.getpid()).create_time()
     child_env[LANE_OWNER_MARKER_ENV] = json.dumps({"pid": os.getpid(),
-        "create_time": psutil.Process(os.getpid()).create_time(), "psutil_version": psutil.__version__})
+        "create_time": owner_created, "psutil_version": psutil.__version__})
     guard = machine_guard_for_lane_program()
-    if not guard.reserve_machine_memory(float("inf")):
+    if not guard.reserve_machine_memory(float("inf"), plan=lane, kind=kind,
+                                        owner_created=owner_created):
         from .dispatch import DispatchTimeout
-        raise DispatchTimeout("machine memory admission unavailable for plan program")
+        raise DispatchTimeout(guard.wait_reason or "machine memory admission unavailable for plan program")
     try:
         if admit_spawn is None:
             child = subprocess.Popen(command, env=child_env, **kwargs)

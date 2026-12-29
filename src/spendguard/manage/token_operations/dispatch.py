@@ -23,6 +23,18 @@ DEFAULT_TPM = 0                    # tokens/minute per key (input+output); 0 = p
 # `dispatch.tpm_<vendor>` (never a literal here); 0 until set, then Step-3 self-calibration learns it from 429 headers.
 DISPATCH_POSITIVE_CONCURRENCY_MIN = 1
 DISPATCH_MEMORY_SAMPLE_INTERVAL_S = 0.05
+DISPATCH_SHARED_PROBE_MAX_WAIT_S = 60
+DISPATCH_MEMORY_SAMPLE_GROWTH_FACTOR = 2
+DISPATCH_MEMORY_SAMPLE_MAX_INTERVAL_S = 5
+DISPATCH_MEMORY_RECENT_SAMPLE_COUNT = 24
+DISPATCH_MEMORY_SAMPLE_MAX_AGE_S = 3600
+DISPATCH_MEMORY_TYPICAL_HIGH_QUANTILE = 0.8
+DISPATCH_MEMORY_PROGRESS_FRACTION = 0.25
+DISPATCH_MEMORY_STATE_FILENAME = "memory-state.json"
+DISPATCH_MEMORY_WAIT_POLL_S = 0.25
+DISPATCH_MEMORY_MAX_DELAY_S = 30
+DISPATCH_MEMORY_MIN_ESTIMATE_BYTES = 1
+DISPATCH_UNKNOWN_PROGRAM_NAME = "unknown-program"
 DISPATCH_MACHINE_MEMORY_KEY = "machine:memory"
 LANE_RATE_LIMIT_STATUS = 429
 LANE_TRANSIENT_STATUS_MIN = 500
@@ -434,6 +446,7 @@ def _apply_shared_refusal_window(entry, counts, running, generation, now):
     entry["generation"] = generation + 1
     entry["load_counts"] = {}
     entry["probe_failures"] = int(entry.get("probe_failures") or 0) + 1
+    entry["probe_pending"] = False
     entry["full_successes"] = 0
     entry["source"] = "concurrency refusal at observed load"
     entry["ts"] = now
@@ -455,21 +468,28 @@ def _apply_shared_success_window(entry, key, running, generation, now):
         entry["load_counts"] = {str(running): {"accepted": 1}}
         entry["full_successes"] = 0
         entry["probe_failures"] = 0
+        entry["probe_pending"] = False
         entry["source"] = "accepted over-cap probe"
         entry["ts"] = now
         return
     if running < current:
         return
+    if entry.get("probe_pending"):
+        entry["probe_failures"] = 0
+        entry["probe_pending"] = False
     entry["full_successes"] = int(entry.get("full_successes") or 0) + 1
     failures = int(entry.get("probe_failures") or 0)
-    needed = min(current, 1 << min(failures, current.bit_length()))
+    max_wait = max(1, _limit("shared_probe_max_wait_s", DISPATCH_SHARED_PROBE_MAX_WAIT_S))
+    enough_successes = entry["full_successes"].bit_length() > failures
+    probe_time_elapsed = now - float(entry.get("ts") or now) >= max_wait
     ceiling = _lane_window_ceiling(key)
-    if entry["full_successes"] < needed or (ceiling is not None and current >= ceiling):
+    if (not enough_successes and not probe_time_elapsed) or (ceiling is not None and current >= ceiling):
         return
     entry["conn"] = current + 1
     entry["generation"] = generation + 1
     entry["load_counts"] = {str(running): {"accepted": 1}}
     entry["full_successes"] = 0
+    entry["probe_pending"] = True
     entry["source"] = "successful full-load probe"
     entry["ts"] = now
 
@@ -666,23 +686,28 @@ def concurrency_evidence_for(key):
     """Report an operator choice or the currently supported shared call window."""
     kind, name = key.split(":", 1)
     chosen = _configured_lane_capacity(name) if kind == "lane" else _vendor_ceiling(name)
+    waiting = sum(row.get("plan") == name and row.get("until", float("inf")) >= time.time() for row in
+                  (_read_machine_memory_state().get("waiters") or {}).values()) if kind == "lane" else 0
+    memory_reason = "waiting for machine memory" if waiting else None
     if chosen is not None:
         return {"limit": max(DISPATCH_POSITIVE_CONCURRENCY_MIN, chosen), "source": "set by you",
-                "description": "set by you"}
+                "description": memory_reason or "set by you", "memory_waiting": waiting}
     try:
         entry = (json.loads(_LEARNED._path().read_text() or "{}") or {}).get(key) or {}
     except FileNotFoundError:
         entry = {}
     limit = entry.get("conn") if "load_counts" in entry else None
     if limit is None:
-        return {"limit": None, "source": "no limit seen", "description": "no limit seen"}
+        return {"limit": None, "source": "no limit seen",
+                "description": memory_reason or "no limit seen", "memory_waiting": waiting}
     stamp = entry.get("ts")
     seen = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(stamp)) if stamp else "unknown"
     refusals = int(entry.get("refusals") or 0)
     accepted = int(entry.get("accepted_calls") or 0)
     return {"limit": int(limit), "source": "observed", "refusals": refusals,
-            "accepted_calls": accepted, "last_seen_at": stamp,
-            "description": f"limit about {limit}, from {refusals} refusals and {accepted} accepted calls, "
+            "accepted_calls": accepted, "last_seen_at": stamp, "memory_waiting": waiting,
+            "description": memory_reason or
+                           f"limit about {limit}, from {refusals} refusals and {accepted} accepted calls, "
                            f"last seen at {seen}"}
 
 
@@ -974,38 +999,100 @@ class _UnboundedDispatchSlot:
     release = staticmethod(_return_unbounded_dispatch_slot)
 
 
-def measured_machine_program_footprint_bytes():
-    """Largest observed child or caller footprint for a program-backed plan call."""
+def _machine_memory_state_path():
+    return _xp_dir(DISPATCH_MACHINE_MEMORY_KEY) / DISPATCH_MEMORY_STATE_FILENAME
+
+
+def _read_machine_memory_state():
     try:
-        data = json.loads(_LEARNED._path().read_text() or "{}")
+        return json.loads(_machine_memory_state_path().read_text() or "{}")
     except FileNotFoundError:
+        return {}
+
+
+def _live_machine_memory_reservations(state, process_class):
+    """Discard reservations whose owner process has exited or reused its PID."""
+    import psutil
+    reservations = dict(state.get("reservations") or {})
+    for identifier, row in tuple(reservations.items()):
+        try:
+            owner = process_class(int(row["owner_pid"]))
+            if owner.create_time() == float(row["owner_created"]):
+                continue
+        except (psutil.Error, OSError, AttributeError, KeyError, ValueError):
+            pass
+        reservations.pop(identifier, None)
+    return reservations
+
+
+def _recent_machine_footprints(state, plan, kind):
+    history = (state.get("footprints") or {}).get(plan, {}).get(kind, [])
+    now = time.time()
+    return [int(row["bytes"]) for row in history
+            if now - float(row["at"]) <= DISPATCH_MEMORY_SAMPLE_MAX_AGE_S and int(row["bytes"]) > 0]
+
+
+def measured_machine_program_footprint_bytes(plan=None, kind="one-shot"):
+    """Recent typical-high tree RSS for this plan program and work kind."""
+    plan = plan or DISPATCH_UNKNOWN_PROGRAM_NAME
+    state = _read_machine_memory_state()
+    samples = _recent_machine_footprints(state, plan, kind)
+    if not samples:
         return None
-    observed = (data.get(DISPATCH_MACHINE_MEMORY_KEY) or {}).get("program_rss_bytes")
-    return int(observed) if observed and int(observed) > 0 else None
+    samples.sort()
+    index = math.ceil(len(samples) * DISPATCH_MEMORY_TYPICAL_HIGH_QUANTILE) - 1
+    return samples[index]
 
 
-def record_machine_program_footprint_bytes(observed_bytes):
-    """Retain the largest measured footprint across programs before releasing admission."""
-    from ... import config
+def estimated_machine_program_footprint_bytes(plan, kind):
+    """Return measured bytes, or an explicitly estimated peer/caller size."""
+    import psutil
+    measured = measured_machine_program_footprint_bytes(plan, kind)
+    if measured is not None:
+        return measured, False
+    state = _read_machine_memory_state()
+    peers = [size for peer_plan, kinds in (state.get("footprints") or {}).items()
+             for peer_kind in kinds for size in _recent_machine_footprints(state, peer_plan, peer_kind)]
+    if peers:
+        peers.sort()
+        index = math.ceil(len(peers) * DISPATCH_MEMORY_TYPICAL_HIGH_QUANTILE) - 1
+        return peers[index], True
+    caller_memory = getattr(psutil.Process(os.getpid()), "memory_info", None)
+    return (max(DISPATCH_MEMORY_MIN_ESTIMATE_BYTES, caller_memory().rss)
+            if caller_memory else DISPATCH_MEMORY_MIN_ESTIMATE_BYTES), True
+
+
+def record_machine_program_footprint_bytes(observed_bytes, plan=None, kind="one-shot"):
+    """Keep only recent per-program measurements, so old exceptional jobs fade."""
+    from spendguard.store.configuration import config
     observed = int(observed_bytes)
+    plan = plan or DISPATCH_UNKNOWN_PROGRAM_NAME
     if observed <= 0:
         return
-
-    def stamp_machine_program_footprint(data):
-        data = dict(data or {})
-        entry = dict(data.get(DISPATCH_MACHINE_MEMORY_KEY) or {})
-        entry["program_rss_bytes"] = max(observed, int(entry.get("program_rss_bytes") or 0))
-        data[DISPATCH_MACHINE_MEMORY_KEY] = entry
-        return data
-
-    config.update_json(_LEARNED._path(), stamp_machine_program_footprint,
-                       reason="measured-machine-program-footprint")
+    coordinator = _acquire_xp(DISPATCH_MACHINE_MEMORY_KEY + ":state", 1, float("inf"))
+    try:
+        def stamp_machine_program_footprint(data):
+            data = dict(data or {})
+            footprints = dict(data.get("footprints") or {})
+            by_kind = dict(footprints.get(plan) or {})
+            history = list(by_kind.get(kind) or [])
+            history.append({"bytes": observed, "at": time.time()})
+            recent = [row for row in history if time.time() - float(row["at"]) <=
+                      DISPATCH_MEMORY_SAMPLE_MAX_AGE_S]
+            by_kind[kind] = recent[-DISPATCH_MEMORY_RECENT_SAMPLE_COUNT:]
+            footprints[plan] = by_kind
+            data["footprints"] = footprints
+            return data
+        config.update_json(_machine_memory_state_path(), stamp_machine_program_footprint,
+                           reason="recent-machine-program-footprint")
+    finally:
+        coordinator.release()
 
 
 def measured_machine_admission_capacity(available_bytes, footprint_bytes):
-    """An unknown program is calibrated alone; measured programs fit in available memory."""
+    """Additional programs fitting available memory now; existing programs are already accounted for."""
     if footprint_bytes is None:
-        return DISPATCH_POSITIVE_CONCURRENCY_MIN
+        return None
     return max(0, int(available_bytes) // int(footprint_bytes))
 
 
@@ -1021,6 +1108,7 @@ class _MeasuredMachineMemoryGuard:
         self._watchers = set()
         self._watchers_lock = threading.Lock()
         self._stop_watchers = threading.Event()
+        self.wait_reason = None
 
     def track_machine_memory_watcher(self, watcher):
         with self._watchers_lock:
@@ -1040,41 +1128,78 @@ class _MeasuredMachineMemoryGuard:
             self._local_held -= 1
             self._local_condition.notify_all()
 
-    def reserve_machine_memory(self, timeout):
+    def reserve_machine_memory(self, timeout, plan=None, kind="one-shot", owner_created=None):
+        """Reserve the expected yet unconsumed memory of one more program."""
         import psutil
+        import uuid
+        from spendguard.store.configuration import config
+        plan = plan or DISPATCH_UNKNOWN_PROGRAM_NAME
         started = time.monotonic()
         if self._explicit is not None and not self._explicit.acquire(timeout=timeout):
             return False
         acquired = False
-        slot = None
+        waiting = False
+        reservation_id = uuid.uuid4().hex
+        expected, estimated = estimated_machine_program_footprint_bytes(plan, kind)
         try:
             while True:
                 remaining = float(timeout) - (time.monotonic() - started)
                 if remaining <= 0:
                     return False
-                cap = measured_machine_admission_capacity(
-                    psutil.virtual_memory().available, measured_machine_program_footprint_bytes())
-                if cap > 0:
-                    if _xp_off():
+                coordinator = _acquire_xp(DISPATCH_MACHINE_MEMORY_KEY + ":state", 1, remaining)
+                try:
+                    state = _read_machine_memory_state()
+                    reservations = _live_machine_memory_reservations(state, psutil.Process)
+                    available = psutil.virtual_memory().available
+                    outstanding = sum(max(0, int(row["expected"]) - int(row.get("present") or 0))
+                                      for row in reservations.values())
+                    max_delay = min(max(0, _limit("memory_max_delay_s", DISPATCH_MEMORY_MAX_DELAY_S)),
+                                    max(0, float(timeout) - DISPATCH_MEMORY_WAIT_POLL_S))
+                    waited_long_enough = time.monotonic() - started >= max_delay
+                    fits = (not reservations or estimated or waited_long_enough or
+                            available >= expected + outstanding)
+                    if fits:
+                        if waiting:
+                            waiters = dict(state.get("waiters") or {})
+                            waiters.pop(reservation_id, None)
+                            state["waiters"] = waiters
+                        if available < expected + outstanding:
+                            print("[spendguard] warning: starting plan program with little available memory",
+                                  file=sys.stderr)
+                        reservations[reservation_id] = {
+                            "expected": expected, "present": 0, "owner_pid": os.getpid(),
+                            "owner_created": owner_created if owner_created is not None
+                                             else psutil.Process(os.getpid()).create_time(),
+                            "plan": plan, "kind": kind, "estimated": estimated}
+                        state["reservations"] = reservations
+                        config.update_json(_machine_memory_state_path(), lambda _old, snapshot=state: snapshot,
+                                           reason="reserve-plan-program-memory")
+                        self.wait_reason = None
                         with self._local_condition:
-                            if self._local_held >= cap:
-                                self._local_condition.wait(min(remaining, _lane_admission_poll_seconds()))
-                                continue
                             self._local_held += 1
-                        slot = self
-                    else:
-                        try:
-                            slot = _acquire_xp(DISPATCH_MACHINE_MEMORY_KEY, cap, remaining, adaptive=True)
-                        except DispatchTimeout:
-                            return False
-                    break
-                time.sleep(min(remaining, _lane_admission_poll_seconds()))
+                        break
+                    if self.wait_reason is None:
+                        self.wait_reason = "waiting for machine memory"
+                        print("[spendguard] waiting for machine memory before plan program starts",
+                              file=sys.stderr)
+                    if not waiting:
+                        waiters = dict(state.get("waiters") or {})
+                        waiters[reservation_id] = {"plan": plan, "kind": kind,
+                                                   "until": time.time() + max_delay + DISPATCH_MEMORY_WAIT_POLL_S}
+                        state["waiters"] = waiters
+                        config.update_json(_machine_memory_state_path(), lambda _old, snapshot=state: snapshot,
+                                           reason="wait-for-plan-program-memory")
+                        waiting = True
+                finally:
+                    coordinator.release()
+                time.sleep(min(remaining, DISPATCH_MEMORY_WAIT_POLL_S))
             stopped = threading.Event()
             observed = [0]
-            persisted = [0]
             program_pid = [None]
 
             def sample_plan_program_memory():
+                interval = DISPATCH_MEMORY_SAMPLE_INTERVAL_S
+                persisted = 0
                 while not stopped.is_set():
                     try:
                         if program_pid[0] is not None:
@@ -1083,27 +1208,58 @@ class _MeasuredMachineMemoryGuard:
                             rss = program.memory_info().rss + sum(
                                 child.memory_info().rss for child in descendants if child.is_running())
                             observed[0] = max(observed[0], rss)
-                            if observed[0] > persisted[0]:
-                                record_machine_program_footprint_bytes(observed[0])
-                                persisted[0] = observed[0]
+                            if not persisted or rss - persisted >= expected * DISPATCH_MEMORY_PROGRESS_FRACTION:
+                                self._publish_machine_memory_progress(reservation_id, rss)
+                                persisted = rss
                     except (psutil.Error, OSError):
                         pass
-                    stopped.wait(DISPATCH_MEMORY_SAMPLE_INTERVAL_S)
+                    stopped.wait(interval)
+                    interval = min(DISPATCH_MEMORY_SAMPLE_MAX_INTERVAL_S,
+                                   interval * DISPATCH_MEMORY_SAMPLE_GROWTH_FACTOR)
 
             sampler = threading.Thread(target=sample_plan_program_memory, daemon=True)
             sampler.start()
             stack = getattr(self._held_slots, "stack", None)
             if stack is None:
                 stack = self._held_slots.stack = []
-            stack.append((slot, stopped, sampler, observed, program_pid))
+            stack.append((reservation_id, stopped, sampler, observed, program_pid, plan, kind))
             acquired = True
             return True
         finally:
             if not acquired:
-                if slot is not None:
-                    (slot.release_local_machine_memory_slot() if slot is self else slot.release())
+                if waiting:
+                    coordinator = _acquire_xp(DISPATCH_MACHINE_MEMORY_KEY + ":state", 1, float("inf"))
+                    try:
+                        def remove_waiting_machine_program(data):
+                            data = dict(data or {})
+                            waiters = dict(data.get("waiters") or {})
+                            waiters.pop(reservation_id, None)
+                            data["waiters"] = waiters
+                            return data
+                        config.update_json(_machine_memory_state_path(), remove_waiting_machine_program,
+                                           reason="stop-waiting-for-plan-program-memory")
+                    finally:
+                        coordinator.release()
                 if self._explicit is not None:
                     self._explicit.release()
+
+    def _publish_machine_memory_progress(self, reservation_id, present_bytes):
+        from spendguard.store.configuration import config
+        coordinator = _acquire_xp(DISPATCH_MACHINE_MEMORY_KEY + ":state", 1, float("inf"))
+        try:
+            def update_present_machine_memory(data):
+                data = dict(data or {})
+                reservations = dict(data.get("reservations") or {})
+                if reservation_id in reservations:
+                    row = dict(reservations[reservation_id])
+                    row["present"] = int(present_bytes)
+                    reservations[reservation_id] = row
+                    data["reservations"] = reservations
+                return data
+            config.update_json(_machine_memory_state_path(), update_present_machine_memory,
+                               reason="sample-plan-program-memory")
+        finally:
+            coordinator.release()
 
     def free_machine_memory(self):
         stack = getattr(self._held_slots, "stack", None)
@@ -1114,18 +1270,39 @@ class _MeasuredMachineMemoryGuard:
     def take_machine_memory_reservation(self, child):
         """Transfer a launch admission to the child-lifetime observer."""
         reservation = self._held_slots.stack.pop()
-        reservation[-1][0] = getattr(child, "pid", None)
+        reservation[4][0] = getattr(child, "pid", None)
         return reservation
 
     def release_detached_machine_memory_reservation(self, reservation):
         """Release a reservation from its owning process observer thread."""
-        slot, stopped, sampler, observed, _ = reservation
+        reservation_id, stopped, sampler, observed, _, plan, kind = reservation
         stopped.set()
         sampler.join()
         try:
-            record_machine_program_footprint_bytes(observed[0])
+            from spendguard.store.configuration import config
+            coordinator = _acquire_xp(DISPATCH_MACHINE_MEMORY_KEY + ":state", 1, float("inf"))
+            try:
+                def finish_machine_memory_reservation(data):
+                    data = dict(data or {})
+                    reservations = dict(data.get("reservations") or {})
+                    reservations.pop(reservation_id, None)
+                    data["reservations"] = reservations
+                    if observed[0] > 0:
+                        footprints = dict(data.get("footprints") or {})
+                        kinds = dict(footprints.get(plan) or {})
+                        recent = list(kinds.get(kind) or [])
+                        recent.append({"bytes": observed[0], "at": time.time()})
+                        kinds[kind] = [row for row in recent if time.time() - float(row["at"]) <=
+                                       DISPATCH_MEMORY_SAMPLE_MAX_AGE_S][-DISPATCH_MEMORY_RECENT_SAMPLE_COUNT:]
+                        footprints[plan] = kinds
+                        data["footprints"] = footprints
+                    return data
+                config.update_json(_machine_memory_state_path(), finish_machine_memory_reservation,
+                                   reason="release-plan-program-memory")
+            finally:
+                coordinator.release()
         finally:
-            (slot.release_local_machine_memory_slot() if slot is self else slot.release())
+            self.release_local_machine_memory_slot()
             if self._explicit is not None:
                 self._explicit.release()
 
