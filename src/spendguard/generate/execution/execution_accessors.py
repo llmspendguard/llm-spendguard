@@ -8,6 +8,9 @@ from http import HTTPStatus
 import time
 
 bulk_fan_admission_context = contextvars.ContextVar("bulk_fan_admission_context", default=None)
+bulk_paid_send_wrapper_context = contextvars.ContextVar("bulk_paid_send_wrapper_context", default=None)
+bulk_paid_plan_release_context = contextvars.ContextVar("bulk_paid_plan_release_context", default=None)
+bulk_budget_task_index_context = contextvars.ContextVar("bulk_budget_task_index_context", default=None)
 # True while spendguard itself sized the timeout it passes on, because its caller stated none.
 measured_deadline_context = contextvars.ContextVar("measured_deadline_context", default=False)
 # The whole-call deadline state of the current adapter call; it follows the call onto its worker threads.
@@ -95,8 +98,18 @@ def provider_definitely_not_executed(evidence: BaseException | ProviderExecution
             and status != HTTPStatus.REQUEST_TIMEOUT)
 
 
-def admit_prepared_provider_call(provider_request, *args, **kwargs):
+def admit_prepared_provider_call(provider_request, *args, paid_provider_request=False, **kwargs):
     """Commit fan admission immediately before invoking a prepared provider request."""
+    # Plan CLI and subscription HTTP requests use this same seam. Only an API call
+    # explicitly declared paid by its adapter inherits the bulk paid ceiling.
+    paid_wrapper = bulk_paid_send_wrapper_context.get()
+    if paid_provider_request and paid_wrapper is not None:
+        return paid_wrapper(provider_request, *args, **kwargs)
+    return _invoke_prepared_provider_request_after_admission(provider_request, args, kwargs)
+
+
+def _invoke_prepared_provider_request_after_admission(provider_request, args, kwargs):
+    """Apply the existing fan admission and mark the provider attempt."""
     admission = bulk_fan_admission_context.get()
     expired = (admission is not None and len(admission) > 2
                and admission[2].execution_deadline is not None

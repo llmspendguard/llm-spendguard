@@ -982,7 +982,8 @@ def keep_queue_claims_owned(claims, lease_s):
 
 
 def lease(n, worker=None, lease_s=None, row_ids=None):
-    """Atomically claim up to `n` pending tasks of the MOST URGENT pending intent — SLA/priority order: highest
+    """Atomically claim up to `n` pending tasks of the MOST URGENT pending intent. `n` may be a
+    callable receiving that intent and its ready row count, evaluated inside the lease lock. SLA/priority order: highest
     priority, then REALTIME before batch, then the tightest SLA deadline (deadline_ts asc, nulls last), then oldest —
     marking them `leased` with a fresh lease_until and attempts+1. First, within the SAME write lock, RECLAIMS
     expired leases (worker died): those under max_attempts return to `pending`, those at/over it become `failed`.
@@ -992,7 +993,9 @@ def lease(n, worker=None, lease_s=None, row_ids=None):
 
     Intent-UNIFORM by design: a batch shares one intent so bulk_delegate routes it with that intent's bandit arms;
     a higher-priority row of a DIFFERENT intent is simply picked up on the next round."""
-    n = max(1, int(n))
+    selected_intent_width = n if callable(n) else None
+    if selected_intent_width is None:
+        n = max(1, int(n))
     lease_s = float(lease_s if lease_s is not None else _qcfg("queue_lease_s", LEASE_S_DEFAULT))
     # A worker may reacquire within the same timestamp second; distinguish each lease.
     worker = f"{worker or f'drain-{os.getpid()}'}:{uuid.uuid4().hex}"
@@ -1029,6 +1032,10 @@ def lease(n, worker=None, lease_s=None, row_ids=None):
                     c.execute("COMMIT")
                     return []
                 intent = top[0]
+                if selected_intent_width is not None:
+                    ready_count = c.execute("SELECT COUNT(*) FROM lane_queue WHERE state='pending' AND intent=? AND "
+                                            + _ready, (intent, *ready_args)).fetchone()[0]
+                    n = max(1, int(selected_intent_width(intent, ready_count)))
                 cand = c.execute("SELECT id,intent,task,system,reasoning,sla_class,fingerprint,gate_sig FROM lane_queue "
                                  "WHERE state='pending' AND intent=? AND " + _ready + " ORDER BY " + _ORDER
                                  + " LIMIT ?", (intent, *ready_args, n)).fetchall()
@@ -3200,7 +3207,12 @@ def _drain_locked(worker, batch, lease_s, idle_rounds, idle_sleep, load_ceiling,
     lock in a `finally` no matter how this exits — a normal return OR a propagated deliberate-stop raise (without this,
     an exception leaked the lock FD and, in a long-lived daemon, permanently wedged the queue — F6)."""
     from ... import dispatch
-    batch = int(batch or _qcfg("queue_batch", 0) or dispatch._limit("global_concurrency", 24))
+    saved_queue_batch = _qcfg("queue_batch", 0)
+    saved_global_batch = dispatch._limit("global_concurrency", None)
+    configured_batch = batch if batch is not None else saved_queue_batch or saved_global_batch
+    configured_source = ("caller batch" if batch is not None else
+                         "saved queue.queue_batch" if saved_queue_batch else
+                         "saved dispatch.global_concurrency" if saved_global_batch else None)
     lease_s = float(lease_s if lease_s is not None else _qcfg("queue_lease_s", LEASE_S_DEFAULT))
     idle_rounds = int(idle_rounds if idle_rounds is not None else _qcfg("queue_idle_rounds", IDLE_ROUNDS_DEFAULT))
     idle_sleep = float(idle_sleep if idle_sleep is not None else _qcfg("queue_idle_sleep", IDLE_SLEEP_DEFAULT))
@@ -3210,6 +3222,15 @@ def _drain_locked(worker, batch, lease_s, idle_rounds, idle_sleep, load_ceiling,
     idle = iters = 0
     _last_poll = LANE_DRAIN_NEVER_RAN                                    # throttle for the batch_tracker poll (below)
     _last_dedup = LANE_DRAIN_NEVER_RAN                                   # throttle for the consumer-side dedup (below)
+    unknown_probes = {}
+
+    def selected_queue_batch_width(intent, ready_count):
+        current_width = routing_accessors.resolve_queue_plan_drain_width(
+            {intent: ready_count}, dispatch, unknown_probes)
+        s["batch_width"] = current_width
+        s["batch_width_source"] = "selected intent live plan admission and free-memory/open-file thread bound"
+        return current_width
+
     while True:
         if forever:
             from spendguard.platform import platform_accessors as _platform_accessors
@@ -3257,7 +3278,13 @@ def _drain_locked(worker, batch, lease_s, idle_rounds, idle_sleep, load_ceiling,
                 import spendguard.manage.admission.admission_accessors as _gdd
                 if _gdd.resolve_is_deliberate_stop(_dde):
                     raise
-        rows = lease(batch, worker=worker, lease_s=lease_s)
+        if configured_batch is not None:
+            current_batch = int(configured_batch)
+            s["batch_width"] = current_batch
+            s["batch_width_source"] = configured_source
+            rows = lease(current_batch, worker=worker, lease_s=lease_s)
+        else:
+            rows = lease(selected_queue_batch_width, worker=worker, lease_s=lease_s)
         if not rows:
             idle += 1
             if not forever and idle >= idle_rounds:
@@ -3333,6 +3360,9 @@ def _drain_locked(worker, batch, lease_s, idle_rounds, idle_sleep, load_ceiling,
                     s["failed"] += 1
                 if res.get("billed"):
                     s["billed"] += 1
+            if configured_batch is None and results and all(
+                    isinstance(res, dict) and res.get("text") for res in results):
+                unknown_probes[intent] = unknown_probes.get(intent, 1) + len(results)
     optimize_queue_db()          # refresh planner stats ONCE at drain completion (periodic, never per-op) — now on the
     #                              small lane_queue.db, not the 4.4GB ledger, so ANALYZE is cheap
     return s                     # the single-instance lock is released in drain()'s finally (F6)

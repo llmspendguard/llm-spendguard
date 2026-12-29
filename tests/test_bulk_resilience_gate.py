@@ -7,7 +7,7 @@ dead chunk leaves the others complete — pinned in test_bulk_delegate), but not
 submitting the fragile shape anyway. This gate makes the fragile shape un-submittable above a threshold:
 
   (a) over the threshold with NO checkpoint  -> refused (a crash/stall would lose everything);
-  (b) over the threshold and chunk_size >= N  -> refused (not actually chunked — one bad unit wedges all);
+  (b) over the threshold with a per-task checkpoint -> allowed at any chunk size;
   (c) the refusal is RAISED before _bulk_arms / any lane work (fail-closed, not a per-task error row);
   (d) a resilient large run (checkpoint + real chunking) passes; and force / small-N / gate-disabled all pass.
 
@@ -64,10 +64,10 @@ print("-- (a)/(b) a large single-shot with a resilience gap is REFUSED, and the 
 _m1 = _raises_refused(checkpoint=None, chunk_size=100)
 ck("no-checkpoint large run raises BulkResilienceRefused", isinstance(_m1, str))
 ck("...and the message names the missing checkpoint", isinstance(_m1, str) and "no checkpoint" in _m1)
-_m2 = _raises_refused(checkpoint=CKPT, chunk_size=100)      # checkpoint present, but 100 >= 6 → not chunked
-ck("checkpointed-but-unchunked large run still raises (chunk_size >= unit count)", isinstance(_m2, str))
-ck("...and the message names the chunking gap, NOT the checkpoint",
-   isinstance(_m2, str) and "not chunked" in _m2 and "no checkpoint" not in _m2)
+_m2 = lane_balance.bulk_delegate(BIG, "test:bulk", checkpoint=CKPT, chunk_size=100)
+ck("checkpointed large run is durable at any chunk size", isinstance(_m2, list) and len(_m2) == len(BIG))
+ck("checkpointed single window reaches lane selection", isinstance(_m2, list) and
+   all(row.get("reason") == "no_viable_lane" for row in _m2))
 
 print("\n-- (c) the refusal is fail-closed: it RAISES the typed error, before any lane/_bulk_arms work --")
 # _bulk_arms returns [] (no lane). If the gate had NOT fired, a refuse-case would RETURN those error rows

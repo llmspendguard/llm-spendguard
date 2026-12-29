@@ -1999,13 +1999,15 @@ def _load_image(img):
             "w": dims[0] if dims else None, "h": dims[1] if dims else None}
 
 
-def _image_input_tokens(images, provider, model):
+def _image_input_tokens(images, provider, model, *, missing_dimensions_fallback=False):
     """Count image input tokens using the model's rule; unreadable dimensions are unruled."""
     from ... import content_tokens as _ct
     total = 0
     for info in images:
         if info.get("w") and info.get("h"):
             total += _ct.image_tokens(info["w"], info["h"], provider=provider, model=model)
+        elif missing_dimensions_fallback:
+            total += _ct.fallback_image_tokens()
         else:
             raise _ct.ImageTokenRuleMissing(f"Image dimensions unavailable for provider={provider!r}, model={model!r}")
     return total
@@ -2971,7 +2973,8 @@ def _call_once(model, prompt, max_tokens=None, system=None, reasoning=None, sche
                         except Exception:
                             pass
                         try:
-                            with _execution_accessors.admit_prepared_provider_call(c.messages.stream, **_kw) as _s:
+                            with _execution_accessors.admit_prepared_provider_call(
+                                    c.messages.stream, paid_provider_request=True, **_kw) as _s:
                                 _abox["m"] = _s.get_final_message()
                         except BaseException as _be:          # capture ALL (incl. the close-induced error); caller decides
                             _abox["e"] = _be
@@ -2993,7 +2996,8 @@ def _call_once(model, prompt, max_tokens=None, system=None, reasoning=None, sche
                     if "e" in _abox:
                         raise _abox["e"]
                     return _abox["m"]
-                with _execution_accessors.admit_prepared_provider_call(c.messages.stream, **_kw) as s:
+                with _execution_accessors.admit_prepared_provider_call(
+                        c.messages.stream, paid_provider_request=True, **_kw) as s:
                     return s.get_final_message()
             t0 = time.monotonic()
             try:
@@ -3214,7 +3218,8 @@ def _call_once(model, prompt, max_tokens=None, system=None, reasoning=None, sche
 
             def _bounded_create_attempt(**cw):
                 if not timeout_s:
-                    return _finish_create(_execution_accessors.admit_prepared_provider_call(_raw_create, **cw))
+                    return _finish_create(_execution_accessors.admit_prepared_provider_call(
+                        _raw_create, paid_provider_request=True, **cw))
                 _box = {}
                 from spendguard.store.call_corpus import call_corpus_accessors as _call_corpus_accessors
                 _opctx = dict(_call_corpus_accessors.resolve_calls_current() or {})          # CARRY intent/chain + caller across the daemon boundary
@@ -3234,7 +3239,8 @@ def _call_once(model, prompt, max_tokens=None, system=None, reasoning=None, sche
                     except Exception:
                         pass
                     try:
-                        _box["r"] = _execution_accessors.admit_prepared_provider_call(_raw_create, **cw)
+                        _box["r"] = _execution_accessors.admit_prepared_provider_call(
+                            _raw_create, paid_provider_request=True, **cw)
                     except BaseException as _be:              # capture ALL (incl. a close-induced error); main thread decides
                         _box["e"] = _be
                 _worker_context = contextvars.copy_context()
