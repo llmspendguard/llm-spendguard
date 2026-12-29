@@ -19,6 +19,7 @@ All notable changes to **llm-spendguard**. Format loosely follows Keep a Changel
 
 ### Fixed
 - **Catalog kinds now identify embedding, rerank, and Robotics models correctly; release acceptance skips vendors that cannot answer prompts.**
+- **A search of the use log finds a record written a moment ago,** also where a file's time lags the clock, as on Linux.
 - **A missing Batch rate no longer ends in `KeyError`.** Asking for the rate raises `PriceRateMissingError`, which names
   the model and the rate. A job for that model runs on a marked estimate.
 
