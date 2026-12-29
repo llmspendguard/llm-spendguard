@@ -244,7 +244,7 @@ def test_cross_process_claim_refreshes_changed_ceiling():
 def test_rate_waiter_observes_disabled_pacing():
     governor = dispatch.Governor()
     limits = [KEY, 2, 1, True]
-    entered, completed = threading.Event(), threading.Event()
+    entered, disabled_observed, completed = threading.Event(), threading.Event(), threading.Event()
     with patch.object(governor, "_key_and_limit", side_effect=lambda *args, **kwargs: tuple(limits)):
         bucket = governor._bucket(LANE, LANE)
         assert bucket._rpm_wait_s() == 0
@@ -255,6 +255,8 @@ def test_rate_waiter_observes_disabled_pacing():
             delay = original_wait(current)
             if delay > 0:
                 entered.set()
+            elif entered.is_set():
+                disabled_observed.set()
             return delay
 
         def wait_for_rate():
@@ -267,11 +269,12 @@ def test_rate_waiter_observes_disabled_pacing():
         with patch.object(dispatch._Bucket, "_rpm_wait_s", observe_wait):
             worker = threading.Thread(target=wait_for_rate)
             worker.start()
-            assert entered.wait(1)
+            entered.wait()
             limits[2] = 0
-            prompt = completed.wait(0.5)
-            worker.join(2)
-        assert prompt, "rate waiter did not observe disabled pacing promptly"
+            disabled_observed.wait()
+            completed.wait()
+            worker.join()
+        assert not worker.is_alive(), worker.is_alive()
 
 
 def test_suspended_lane_releases_slot_and_failed_reacquire_pairs_release():

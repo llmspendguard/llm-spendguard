@@ -2105,6 +2105,7 @@ def bulk_delegate(tasks, intent, system=None, reasoning=None, max_workers=None,
             _fan_deliberate_stop = None
             import contextvars
             def _run_and_stamp_task(index, task, fan_clock):
+                fan_clock.begin_worker_admission()
                 budget_token = _execution_accessors.bulk_budget_task_index_context.set(index)
                 pre_ticket = None
                 try:
@@ -2237,7 +2238,8 @@ def bulk_delegate(tasks, intent, system=None, reasoning=None, max_workers=None,
                             _task_clock = FanAdmissionClock([i], admission_bound=_task_admission_bound,
                                                              execution_bound=_task_execution_bound,
                                                              monotonic=_time.monotonic,
-                                                             admission_callback=admission_callback)
+                                                             admission_callback=admission_callback,
+                                                             start_on_worker=True)
                             if not _fut_idx:
                                 _fan_event = _task_clock.event
                             else:
@@ -2289,7 +2291,7 @@ def bulk_delegate(tasks, intent, system=None, reasoning=None, max_workers=None,
                                     continue
                         if _pending:
                             _next = min(_task_fan_clocks[i].deadline(i) for i in _pending.values())
-                            _fan_event.wait(max(0.0, _next - _time.monotonic()))
+                            _fan_event.wait(None if _next == float("inf") else max(0.0, _next - _time.monotonic()))
                 finally:
                     _execution_accessors.bulk_paid_send_wrapper_context.reset(_paid_send_token)
                     # Normal chunks still drain completely. A timed-out chunk never joins a wedged worker; Python cannot
