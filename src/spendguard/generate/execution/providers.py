@@ -110,37 +110,41 @@ def _active_route_character_budget(model, route, sample, scaffold_chars):
     try:
         provider = provider_for(model)
     except ValueError:
-        return None, None
-    selected = resolve__lane_for(provider, executor=route)
+        return None, None, False
+    selected = resolve__lane_for(provider, executor=route, include_cooling=True)
     if selected is None:
-        return None, None
+        return None, None, False
     lane_name, lane_module = selected
     if not lane_module.available():
-        return None, None
+        return None, None, False
+    paused = resolve__lane_for(provider, executor=route) is None
     ceiling = lane_route_prompt_ceiling(lane_name, model=model, sample=sample)
     if ceiling.estimated_characters is None:
-        return None, ceiling
-    return (max(0, ceiling.estimated_characters - scaffold_chars), ceiling.source, ceiling.unit), ceiling
+        return None, ceiling, paused
+    return (max(0, ceiling.estimated_characters - scaffold_chars), ceiling.source, ceiling.unit), ceiling, paused
 
 
 def safe_input_chars(model, intent=None, reply_tokens=8000, prompt_tokens=1500, chars_per_token=3.0,
                      sample=None, route=None):
-    """Input characters that fit the model window and active route, reserving reply and scaffold space.
+    """Input characters that fit the model window and installed plan route, reserving reply and scaffold space.
 
-    `route` overrides the configured executor. `sample` measures bytes per character for a byte ceiling; without
-    one, English-like one-byte text is assumed. The carriage decision checks the actual prompt exactly.
+    Paused plans are included because their limits still apply when they resume; disabled or missing plans are
+    excluded. `route` overrides the configured executor. `sample` measures bytes per character for a byte ceiling;
+    without one, English-like one-byte text is assumed. The carriage decision checks the actual prompt exactly.
     """
     candidates = []
     window_candidate = _model_window_character_budget(model, intent, reply_tokens, prompt_tokens, chars_per_token)
     if window_candidate:
         candidates.append(window_candidate)
     scaffold_chars = int(prompt_tokens * float(chars_per_token))
-    route_candidate, ceiling = _active_route_character_budget(model, route, sample, scaffold_chars)
+    route_candidate, ceiling, paused = _active_route_character_budget(model, route, sample, scaffold_chars)
     if route_candidate is not None:
         candidates.append(route_candidate)
     if not candidates:
         return None
     value, source, unit = min(candidates, key=lambda candidate: candidate[0])
+    if paused:
+        source = f"{source}; paused plan included"
     return SafeInputCharacterBudget(value, source, unit, ceiling.lane if ceiling else None,
                                     ceiling.way if ceiling else None)
 

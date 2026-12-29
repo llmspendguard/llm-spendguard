@@ -1,0 +1,105 @@
+"""Program argument bytes and temporarily paused plan size answers."""
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-plan-program-paused-")
+
+import os
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
+
+from spendguard.generate.execution import adapters, lane_health, resolve_safe_input_chars
+from spendguard.generate.execution import kimi_exec
+from spendguard.generate.execution.providers import provider_base_model
+from spendguard.manage.token_operations import LANE_PROMPT_OVER_CARRYING_LIMIT
+from spendguard.store.reference_data import lane_registry
+
+KIMI_MEASURED_ARGUMENT_ENVIRONMENT_BYTES = 919_847
+LARGE_ENVIRONMENT_BYTES = 100_000
+TEST_PLAN_ALIAS = "catalog_alias"
+UNVERIFIED_PROGRAM_VERSION = "unverified-program-version"
+UNVERIFIED_MACHINE = "unverified-machine"
+
+
+def test_paused_plan_uses_route_limit():
+    row = lane_registry.lane_spec("claude-code")
+    model = f"{row['provider']}:{provider_base_model(row['provider'])}"
+    module = Mock()
+    module.available.return_value = True
+    calls = []
+
+    def selected(provider, executor=None, include_cooling=False):
+        calls.append(include_cooling)
+        return (row["lane"], module) if include_cooling else None
+
+    with patch.object(adapters, "_lane_for", side_effect=selected):
+        ceiling = lane_health.lane_route_prompt_ceiling(row["lane"], model=model, sample="a")
+        budget = resolve_safe_input_chars(model, reply_tokens=0, prompt_tokens=0,
+                                          route=row["lane"], sample="a")
+        assert budget.lane == row["lane"]
+        assert budget <= ceiling.estimated_characters
+        assert "paused plan included" in budget.limit_source
+        assert calls == [True, False]
+
+
+def test_kimi_program_ceiling_subtracts_command_environment_and_utf8_bytes():
+    row = lane_registry.lane_spec("kimi-code")
+    fact = row["program_limit"]
+    assert fact["value"] == KIMI_MEASURED_ARGUMENT_ENVIRONMENT_BYTES
+    assert fact["unit"] == "argument and environment bytes"
+    capacities = {}
+    for extra in ("", "z" * LARGE_ENVIRONMENT_BYTES):
+        with patch.dict(os.environ, {"CARRIAGE_TEST_FILL": extra}):
+            for character in ("a", "é", "€", "😀"):
+                ceiling = lane_health.lane_route_prompt_ceiling(row["lane"], as_argument=True, sample=character)
+                assert ceiling.estimated_characters is not None
+                capacities[(len(extra), character)] = ceiling.value
+                inside = lane_health.decide_lane_prompt_carriage(
+                    row["lane"], character * ceiling.estimated_characters, as_argument=True)
+                outside = lane_health.decide_lane_prompt_carriage(
+                    row["lane"], character * (ceiling.estimated_characters + 1), as_argument=True)
+                assert inside.how != lane_health.PROMPT_NOT_CARRIED
+                assert outside.how == lane_health.PROMPT_NOT_CARRIED
+                assert "program" in outside.limit_source
+    for character in ("a", "é", "€", "😀"):
+        assert capacities[(0, character)] - capacities[(LARGE_ENVIRONMENT_BYTES, character)] == LARGE_ENVIRONMENT_BYTES
+
+
+def test_kimi_stack_overflow_is_typed_as_program_prompt_limit():
+    failed = SimpleNamespace(returncode=1, stderr=kimi_exec.KIMI_STACK_OVERFLOW_DIAGNOSTIC,
+                             stdout="")
+    with patch.object(kimi_exec, "_bin", return_value="kimi"), patch.object(
+            kimi_exec, "kimi_prompt_travels_as_argument", return_value=True), patch.object(
+            kimi_exec, "run_owned_lane_subprocess", return_value=failed), patch.object(
+            lane_health.config, "lane_exec_env", return_value={}):
+        result = kimi_exec.run_prompt("a")
+    assert result["reason"] == LANE_PROMPT_OVER_CARRYING_LIMIT
+    assert "program" in result["carrying_limit_source"]
+
+
+def test_kimi_model_option_uses_same_command_as_execution():
+    plain = lane_health.lane_route_prompt_ceiling("kimi-code", as_argument=True)
+    with patch.object(kimi_exec, "_kimi_model_alias", return_value=TEST_PLAN_ALIAS):
+        selected = lane_health.lane_route_prompt_ceiling("kimi-code", as_argument=True)
+        assert kimi_exec.kimi_prompt_command("kimi", "prompt", "catalog_model")[-2:] == ["-m", TEST_PLAN_ALIAS]
+    extra = sum(len(os.fsencode(part)) + 1 + lane_health.ARGUMENT_POINTER_BYTES
+                for part in ("-m", TEST_PLAN_ALIAS))
+    assert plain.value - selected.value == extra
+
+
+def test_unverified_kimi_version_and_platform_are_marked_estimates():
+    version_ceiling = lane_health.lane_route_prompt_ceiling(
+        "kimi-code", as_argument=True, program_version=UNVERIFIED_PROGRAM_VERSION)
+    assert "estimate for unverified program version" in version_ceiling.source
+    with patch.object(lane_health.platform, "machine", return_value=UNVERIFIED_MACHINE):
+        measured_version = lane_registry.lane_spec("kimi-code")["program_limit"]["version"]
+        platform_ceiling = lane_health.lane_route_prompt_ceiling(
+            "kimi-code", as_argument=True, program_version=measured_version)
+    assert "estimate for unverified program version" in platform_ceiling.source
+
+
+if __name__ == "__main__":
+    test_paused_plan_uses_route_limit()
+    test_kimi_program_ceiling_subtracts_command_environment_and_utf8_bytes()
+    test_kimi_stack_overflow_is_typed_as_program_prompt_limit()
+    test_kimi_model_option_uses_same_command_as_execution()
+    test_unverified_kimi_version_and_platform_are_marked_estimates()

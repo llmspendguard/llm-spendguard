@@ -6,6 +6,7 @@ import dataclasses
 import errno
 import math
 import os
+import platform
 import subprocess
 import sys
 import threading as _threading
@@ -406,7 +407,37 @@ def _prompt_travels_as_argument(row, model, agentic):
     return declared
 
 
-def _lane_route_prompt_limits(lane, row, program_version, as_argument, system_bytes):
+def _program_argument_environment_capacity(row, model, program_version):
+    """Prompt bytes left in a measured program stack after the real command and child environment."""
+    reference = row.get("program_limit") or {}
+    if reference.get("unit") != "argument and environment bytes":
+        return None
+    executable = config.cli_resolver(reference["executable"], reference["executable_env"])()
+    command_path = executable or reference["executable"]
+    resolved = _lane_health_accessors.resolve__lane_for(row["provider"], executor="pool", include_cooling=True)
+    builder = getattr(resolved[1], reference["argument_command_builder"], None) if resolved else None
+    if builder is None:
+        return None
+    command = builder(command_path, "", model)
+    if not isinstance(command, (tuple, list)):
+        return None
+    environment = config.lane_plan_env()
+    if executable:
+        directory = os.path.dirname(os.path.abspath(executable))
+        environment["PATH"] = directory + (os.pathsep + environment["PATH"] if environment.get("PATH") else "")
+    argument_bytes = sum(len(os.fsencode(arg)) + 1 + ARGUMENT_POINTER_BYTES for arg in command)
+    environment_bytes = sum(len(os.fsencode(key)) + len(os.fsencode(value)) + 2 + ARGUMENT_POINTER_BYTES
+                            for key, value in environment.items())
+    measured_platform = f"{sys.platform}-{platform.machine()}"
+    verified = (program_version == reference["version"] and measured_platform == reference["platform"]
+                and executable is not None)
+    source = f"program argument and environment limit measured {reference['measured_at']} ({reference['source']})"
+    if not verified:
+        source += "; estimate for unverified program version, platform, or executable"
+    return max(0, reference["value"] - argument_bytes - environment_bytes), source
+
+
+def _lane_route_prompt_limits(lane, row, model, program_version, as_argument, system_bytes):
     """Collect route facts once; a stream bypasses per-message and argument limits."""
     limits = []
     character_limit, character_source = lane_program_limit(lane, program_version)
@@ -421,6 +452,10 @@ def _lane_route_prompt_limits(lane, row, program_version, as_argument, system_by
     if not row.get("several_messages"):
         if message_limit is not None:
             limits.append((message_limit, "UTF-8 bytes", message_source, False))
+        program_capacity = _program_argument_environment_capacity(row, model, program_version)
+        if program_capacity is not None:
+            source = program_capacity[1] + ("; pipe carriage beyond this limit is unproved" if not as_argument else "")
+            limits.append((program_capacity[0], "UTF-8 bytes", source, False))
         if as_argument:
             argument_total, argument_single = _argument_space_capacities()
             if argument_total is not None:
@@ -471,7 +506,7 @@ def lane_route_prompt_ceiling(lane, *, model=None, agentic=False, as_argument=No
                            if as_argument is None else as_argument)
     system_bytes, system_overhead_bytes, system_characters = _route_ceiling_system_overhead(row, system)
     limits, message_limit, message_source, argument_total, argument_single = _lane_route_prompt_limits(
-        lane, row, program_version, travels_as_argument, system_bytes)
+        lane, row, model, program_version, travels_as_argument, system_bytes)
     limiting, value, estimated_characters = _selected_route_prompt_limit(
         limits, sample, system_characters, system_overhead_bytes)
     way = (PROMPT_AS_MESSAGE_STREAM if row.get("several_messages") else

@@ -24,6 +24,7 @@ Each row (a plain dict — pure data, no imports of adapters/lanes so this stays
                 Setting lane_carrying.message_limit_bytes and a dated measurement both take precedence.
   message_limit_evidence — where that number comes from; '' when there is none.
   program_limit — documented ceiling in the program's own unit, independent of message bytes and model tokens.
+  argument_acceptance — observed successful argument size; a floor, not an additional ceiling.
   several_messages — whether the executor can carry one prompt as several messages of one conversation.
   login       — the exact activation step init / doctor / lanes print when the lane is not ready (prose).
   relogin_cmd — the ONE copy-pasteable shell command that re-authenticates a lane that was working and logged OUT
@@ -60,6 +61,8 @@ LANES = [
      "completion_prompt_argument": True, "agentic_prompt_argument": False,
      "system_argument": True,
      "message_limit_bytes": None, "message_limit_evidence": "", "several_messages": False,
+     "argument_acceptance": {"prompt_bytes": 1_046_000, "version": "2.1.270", "platform": "darwin-arm64",
+                             "measured_at": "2026-12-28", "source": "unsigned-in local CLI argument probe"},
      "creds": (_home_path(".claude", ".credentials.json"),), "keychain": "Claude Code-credentials", "probe_tier": "haiku",
      "reasoning": {"style": "thinking", "levels": (), "default": None},
      "login": ("run `claude` then `/login`, sign in with your SUBSCRIPTION account — and if it offers to use a "
@@ -112,6 +115,11 @@ LANES = [
      "completion_prompt_argument": "kimi_prompt_travels_as_argument", "agentic_prompt_argument": True,
      "system_argument": False,
      "message_limit_bytes": None, "message_limit_evidence": "", "several_messages": False,
+     "program_limit": {"value": 919_847, "unit": "argument and environment bytes", "version": "2.0.1",
+                       "platform": "darwin-arm64", "measured_at": "2026-12-28",
+                       "source": "unsigned-in local CLI bisection across one- to four-byte UTF-8 text",
+                       "executable": "kimi", "executable_env": "SPENDGUARD_KIMI_BIN",
+                       "argument_command_builder": "kimi_prompt_command"},
      "creds": (_home_path(".kimi-code", "credentials"),), "keychain": None, "probe_tier": None,
      "reasoning": {"style": "none", "levels": (), "default": None},
      "login": ("run `kimi` then `/login` and choose Kimi Code OAuth (your subscription) — NOT the Moonshot API "
@@ -122,6 +130,8 @@ LANES = [
      "completion_prompt_argument": True, "agentic_prompt_argument": True,
      "system_argument": False,
      "message_limit_bytes": None, "message_limit_evidence": "", "several_messages": False,
+     "argument_acceptance": {"prompt_bytes": 1_046_000, "version": "1.0.106", "platform": "darwin-arm64",
+                             "measured_at": "2026-12-28", "source": "unsigned-in local CLI argument probe"},
      "creds": (_home_path(".grok", "models_cache.json"),), "keychain": None, "probe_tier": None,
      "reasoning": {"style": "param", "levels": ("low", "medium", "high", "xhigh"), "default": "low"},
      "login": "run `grok login` and sign in with the SuperGrok subscription account (not an xAI API key)",

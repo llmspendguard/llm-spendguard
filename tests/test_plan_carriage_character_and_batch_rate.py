@@ -12,6 +12,7 @@ import tempfile
 
 from spendguard.generate.execution import adapters, lane_health, resolve_safe_input_chars
 from spendguard.generate.execution import codex_exec
+from spendguard.generate.execution import kimi_exec
 from spendguard.generate.execution.providers import provider_base_model
 from spendguard.manage.token_operations import resource_state, token_operations_accessors
 from spendguard.manage.token_operations import lane_recovery
@@ -126,21 +127,50 @@ def test_catalog_models_route_ceiling_and_carriage_agree():
                                                     route=row["lane"]) == origin_main_size
 
 
-def test_kimi_pipe_route_has_no_argument_space_ceiling():
+def test_paused_catalog_plan_keeps_its_active_size_budget():
+    records = all_records()
+    for row in lane_registry.LANES:
+        module = Mock()
+        module.available.return_value = True
+        for model, record in records.items():
+            if record["provider"] != row["provider"]:
+                continue
+            seen = []
+
+            def selected(provider, executor=None, include_cooling=False, calls=seen,
+                         lane=row["lane"], lane_module=module):
+                calls.append(include_cooling)
+                return (lane, lane_module) if include_cooling else None
+
+            with patch.object(adapters, "_lane_for", side_effect=selected):
+                for letter in ("a", "é", "€", "😀"):
+                    active = lane_health.lane_route_prompt_ceiling(row["lane"], model=model,
+                                                                    sample=letter).estimated_characters
+                    paused = resolve_safe_input_chars(model, reply_tokens=0, prompt_tokens=0,
+                                                      route=row["lane"], sample=letter)
+                    assert paused <= active if active is not None else paused is not None
+                    assert paused.lane == row["lane"] and paused.way
+                    assert "paused plan included" in paused.limit_source
+            assert seen.count(True) >= 4 and seen.count(False) >= 4
+
+
+def test_kimi_unproved_pipe_route_keeps_program_ceiling():
     row = lane_registry.lane_spec("kimi-code")
     model = f"{row['provider']}:{provider_base_model(row['provider'])}"
     module = Mock()
     module.available.return_value = True
     module.kimi_prompt_travels_as_argument.return_value = False
+    module.kimi_prompt_command = kimi_exec.kimi_prompt_command
     with patch.object(adapters, "_lane_for", return_value=(row["lane"], module)), patch.object(
             lane_health._lane_health_accessors, "resolve__lane_for", return_value=(row["lane"], module)):
         window_size = context_window(model) * 3
         ceiling = lane_health.lane_route_prompt_ceiling(row["lane"], model=model)
         assert ceiling.argument_total_bytes is None
         assert ceiling.way == lane_health.PROMPT_AS_ONE_MESSAGE
-        assert resolve_safe_input_chars(model, reply_tokens=0, prompt_tokens=0, route=row["lane"]) == window_size
+        assert resolve_safe_input_chars(model, reply_tokens=0, prompt_tokens=0, route=row["lane"]) < window_size
         assert lane_health.decide_lane_prompt_carriage(
-            row["lane"], "a" * window_size, model=model).how != lane_health.PROMPT_NOT_CARRIED
+            row["lane"], "a" * window_size, model=model).how == lane_health.PROMPT_NOT_CARRIED
+        assert "pipe carriage" in ceiling.source
 
 
 def test_codex_refusal_is_learned_without_retry_and_expires_on_version_change():
@@ -234,10 +264,11 @@ def test_missing_batch_rate_has_named_error_and_marked_estimate():
 if __name__ == "__main__":
     test_active_plan_budget_matches_exact_carriage_without_route_override()
     test_catalog_models_route_ceiling_and_carriage_agree()
+    test_paused_catalog_plan_keeps_its_active_size_budget()
     test_codex_character_boundary_uses_characters_not_utf8_bytes()
     test_codex_size_answer_never_exceeds_program_boundary()
     test_each_registry_route_size_answer_fits_carriage()
-    test_kimi_pipe_route_has_no_argument_space_ceiling()
+    test_kimi_unproved_pipe_route_keeps_program_ceiling()
     test_codex_refusal_is_learned_without_retry_and_expires_on_version_change()
     test_uncarriable_prompt_uses_same_vendor_api_only_when_allowed()
     test_missing_batch_rate_has_named_error_and_marked_estimate()

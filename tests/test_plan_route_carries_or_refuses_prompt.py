@@ -281,7 +281,9 @@ class PlanRouteCarriesOrRefuses(unittest.TestCase):
                 with self.subTest(lane=lane, work="completion"):
                     result = self.send(lane, prompt)
                     self.assert_refused(result, len(prompt), result["carrying_limit_bytes"])
-                    self.assertIn("operating system limit", result["error"])
+                    expected_limit = ("program argument and environment limit" if row.get("program_limit")
+                                      else "operating system limit")
+                    self.assertIn(expected_limit, result["error"])
             if row["agentic_prompt_argument"] and not row["several_messages"]:
                 covered += 1
                 with self.subTest(lane=lane, work="agentic"):
@@ -545,7 +547,9 @@ class PlanRouteCarriesOrRefuses(unittest.TestCase):
             with self.subTest(lane=lane):
                 self.assertEqual(lane_health.lane_message_limit(lane), (None, "not measured"))
                 decision = lane_health.decide_lane_prompt_carriage(lane, "word")
-                expected_source = (lane_registry.lane_spec(lane).get("program_limit") or {}).get("source", "not measured")
+                program_limit = lane_registry.lane_spec(lane).get("program_limit") or {}
+                expected_source = (program_limit.get("source") if program_limit.get("unit") == "characters"
+                                   else "not measured")
                 self.assertEqual(decision.limit_source, expected_source)
                 report = self.measure(lane, 20_000, 4, model=LANE_MODELS[lane])
                 self.assertEqual((report["message_limit_bytes"], report["message_limit_source"],
