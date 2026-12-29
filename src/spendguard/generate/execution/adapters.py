@@ -26,10 +26,10 @@ from .execution_accessors import (  # noqa: F401  (public home re-exports includ
 from .schema import (  # noqa: F401  (compatibility re-exports remain public from adapters)
     SchemaNotStrictExpressible,
     SCHEMA_JSON_OBJECT,
-    OPENAI_STRICT_MAX_ENUM_VALUES,
     strict_enum_total,
     strict_map_violation,
     json_schema_request,
+    schema_request_choice,
     schema_capability,
     _openai_strict,
     structured_reply,
@@ -1699,10 +1699,8 @@ def vision(model, prompt, images, *, schema=None, system=None, sig=None, reasoni
     Each image is a file PATH or a data: URL. NB: `no_substitution` does NOT route a call to the API — only
     `images` skips the lane; that mix-up (no_substitution as a vision fix) is why this entry exists.
 
-    SCHEMA. Pass `schema` for structured output, but on OpenAI models keep it strict-expressible: a DYNAMIC-KEY MAP
-    (labels:{<id>:<label>}) is collapsed to {} by strict mode and comes back empty — use an ARRAY of {key,value}
-    objects (results:[{id,label}]). `call` refuses such a map with a typed SchemaNotStrictExpressible error rather
-    than returning the empty object, so the failure is loud, not a plausible blank.
+    SCHEMA. Pass `schema` for structured output. A schema the vendor cannot express is sent in the prompt and
+    checked locally against the full caller contract.
 
     Returns the same result dict as `call` (executor='api'); raises ONLY the empty-images guard."""
     imgs = list(images or [])
@@ -2068,6 +2066,12 @@ def _call_once(model, prompt, max_tokens=None, system=None, reasoning=None, sche
         model = (model.split(":", 1)[0] + ":" + canonical_send_id) if ":" in model else canonical_send_id
     prov = provider_for(model)
     raw = model.split(":", 1)[1] if ":" in model else model
+    from .schema import unserved_endpoint_reason
+    _endpoint_unserved = unserved_endpoint_reason(raw)
+    if _endpoint_unserved:
+        return {"provider": prov, "model": raw, "text": None, "in_tok": 0, "out_tok": 0,
+                "latency": 0.0, "cost": None, "finish_reason": None,
+                "preflight_unmet": True, "error": _endpoint_unserved}
     if prov not in PROVIDERS:
         # An unknown/unregistered provider — e.g. a caller passed 'google:…' when the registered id is 'gemini'/'agy'.
         # A bare PROVIDERS[prov] KeyError here used to surface as transport_error and get RETRIED; it is a DETERMINISTIC
@@ -2147,23 +2151,6 @@ def _call_once(model, prompt, max_tokens=None, system=None, reasoning=None, sche
         _lane_refusal_reason = "cooling"
         _lane = None                                 # prompt too big for this lane, OR this MODEL was rejected here
         #                                              recently (the API served it) → straight to API, don't re-intercept
-    # Only a strict-capable meter improves enforcement; compat vendors retain their free lane. An explicit
-    # no-metered-fallback guarantee retains the free lane too, where prompt-shaping + local validation enforce it.
-    if _lane and schema is not None and schema_capability(prov) == SCHEMA_STRICT:
-        from ... import output_contract as _oc_cap
-        if _oc_cap.needs_enforcement(schema):
-            from ... import guard
-            from spendguard.store.call_corpus import call_corpus_accessors as _call_corpus_accessors
-            guard.record_decision(intent=(_call_corpus_accessors.resolve_calls_current() or {}).get("intent"),
-                                  requested_model=model, chosen_model=model,
-                                  counterfactual_usd=None, actual_usd=None, saved_usd=0,
-                                  basis="capability",
-                                  why=("strict-schema→enforce-suppressed:no_metered_fallback"
-                                       if no_metered_fallback else "strict-schema→enforce"))
-            if not no_metered_fallback:
-                _raise_no_metered_fallback_refusal(
-                    _lane[0], "strict schema requires metered dispatch", model, allow_metered_fallback, intent=intent)
-                _lane = None
     if _lane is None and prov == "gemini":           # METERED namespace: effort is a PARAMETER, not an id suffix.
         _bare, _tier = metered_fallback_id(prov, raw)  # the catalog also maps a lane base to a different API id.
         if _bare != raw or _tier:
@@ -2304,6 +2291,8 @@ def _call_once(model, prompt, max_tokens=None, system=None, reasoning=None, sche
                         if getattr(lane_mod, "LANE_SUPPORTS_FAILURE_CALLBACK", False):
                             _managed_retry["failure_callback"] = lambda failure, started=_attempt_started, corrected=_corrected_sys: _record_lane_attempt_failure(
                                 failure, time.monotonic() - started, _inflight_count(), corrected)
+                        if schema is not None and getattr(lane_mod, "LANE_SUPPORTS_SCHEMA_OPTION", False):
+                            _managed_retry["schema"] = schema
                         from . import execution_accessors as _retry_accessors
                         _retry_token = _retry_accessors.provider_retry_evidence.set(
                             _retry_accessors.ProviderExecutionEvidence.RATE_LIMIT_REJECTED
@@ -2873,7 +2862,7 @@ def _call_once(model, prompt, max_tokens=None, system=None, reasoning=None, sche
                 _effort_config = ({"effort": reasoning} if reasoning and model_default_effort_fact(raw) else None)
                 _eff_requested = reasoning
                 _schema_request = json_schema_request("anthropic", schema, model=raw,
-                                                     output_config=_effort_config)
+                                                     output_config=_effort_config, route="messages")
                 _anthropic_schema_fallback_reason = _schema_request.pop("_schema_fallback_reason", None)
                 _schema_prompt = _schema_request.pop("_schema_prompt", None)
                 if _schema_prompt:
@@ -2967,14 +2956,14 @@ def _call_once(model, prompt, max_tokens=None, system=None, reasoning=None, sche
                 if _adapter_healing_refused_after_admission(error):
                     raise
                 _format = (kw.get("output_config") or {}).get("format")
-                if (schema is not None and _format and getattr(error, "status_code", None) == 400
-                        and "Schema is too complex for compilation" in str(error)):
-                    from .schema import anthropic_compilation_retry_request
+                if schema is not None and _format and getattr(error, "status_code", None) == 400:
+                    from .schema import anthropic_compilation_retry_request, remember_rejected_vendor_format
                     _retry, _anthropic_schema_fallback_reason = anthropic_compilation_retry_request(
                         kw, schema, raw)
                     _retry_token = _execution_accessors.provider_retry_evidence.set(error)
                     try:
                         m = _anth_msg(_retry)
+                        remember_rejected_vendor_format("anthropic", raw, "messages")
                     finally:
                         _execution_accessors.provider_retry_evidence.reset(_retry_token)
                     # A second compilation failure is propagated; no silent format removal.
@@ -3022,14 +3011,13 @@ def _call_once(model, prompt, max_tokens=None, system=None, reasoning=None, sche
             msgs = ([{"role": "system", "content": system}] if system else []) + [{"role": "user", "content": _uc}]
             okw = {"model": raw, "messages": msgs}
             if schema is not None:
-                try:
-                    sk = json_schema_request(_schema_kind(prov), schema)   # SSOT: openai→strict, other compat→json_object
-                except SchemaNotStrictExpressible as _se:   # a map schema strict mode would empty to {} → refuse LOUD
-                    return {**base, "error": str(_se), "error_type": "SchemaNotStrictExpressible", "cost": None}
+                sk = json_schema_request(_schema_kind(prov), schema, model=raw)
                 # `_schema_prompt` is OURS, not the provider's — it carries the shape that json_object mode
                 # cannot express. Sending it as an API parameter would 400; it belongs in the system message,
                 # which is the only channel a compat endpoint has for "which JSON".
                 extra = sk.pop("_schema_prompt", None)
+                _schema_choice = schema_request_choice(_schema_kind(prov), schema, model=raw)
+                _anthropic_schema_fallback_reason = _schema_choice["reason"]
                 if extra:
                     msgs = ([{"role": "system", "content": ((system + "\n\n") if system else "") + extra}]
                             + [m for m in msgs if m.get("role") != "system"])
@@ -3254,7 +3242,7 @@ def _call_once(model, prompt, max_tokens=None, system=None, reasoning=None, sche
                 # not a guess about meaning: it is bounded, it is recorded, and the outcome of the retry —
                 # not the wording of a sentence — decides what was actually wrong.
                 _GENERATION_KNOBS = ("temperature", "top_p", "seed")
-                _RUNGS = ("response_format", "reasoning_effort", "_token_dialect", "_token_budget")
+                _RUNGS = ("reasoning_effort", "_token_dialect", "_token_budget")
                 if _bad in _GENERATION_KNOBS:
                     # A generation knob the provider TYPED as the rejected param (read from the fixed-shape
                     # error envelope by _rejected_param, never from the message prose) gets its own heal
@@ -3271,7 +3259,12 @@ def _call_once(model, prompt, max_tokens=None, system=None, reasoning=None, sche
                     # spelling first (free), then walk the budget down.
                     _ladder = ("_token_dialect", "_token_budget")
                 else:
-                    _ladder = _RUNGS                     # unattributable: try each applicable rung
+                    # An untyped 400 can be a response_format rejection. A successful
+                    # prompt-only resend establishes that fact for this model and route.
+                    _ladder = (("response_format",) + _RUNGS
+                               if schema is not None and "response_format" in okw
+                               and getattr(e, "status_code", None) == HTTPStatus.BAD_REQUEST
+                               else _RUNGS)
                 r = None
                 _last = e
                 def _bounded_create_with_catalog_output_cap(output_budget, output_cap_param=None):
@@ -3383,6 +3376,14 @@ def _call_once(model, prompt, max_tokens=None, system=None, reasoning=None, sche
                     if _rung not in okw:
                         continue                          # not sent, so it cannot be what was refused
                     _saved = okw.pop(_rung)
+                    if _rung == "response_format" and schema is not None:
+                        _prompt_fallback = json_schema_request("compat", schema)["_schema_prompt"]
+                        _retry_msgs = [dict(message) for message in okw["messages"]]
+                        if _retry_msgs and _retry_msgs[0].get("role") == "system":
+                            _retry_msgs[0]["content"] += "\n\n" + _prompt_fallback
+                        else:
+                            _retry_msgs.insert(0, {"role": "system", "content": _prompt_fallback})
+                        okw["messages"] = _retry_msgs
                     try:
                         r = _bounded_create_with_catalog_output_cap(max_tokens)
                         # SAY SO. A silently-dropped parameter makes the call succeed and makes any probe
@@ -3397,6 +3398,8 @@ def _call_once(model, prompt, max_tokens=None, system=None, reasoning=None, sche
                         # prefix that stops before the diagnosis.
                         base.setdefault("dropped_why", {})[_rung] = str(e)
                         if _rung == "response_format":
+                            from .schema import remember_rejected_vendor_format
+                            remember_rejected_vendor_format("openai" if prov == "openai" else "compat", raw, "chat")
                             import sys as _s
                             print(f"[spendguard] {prov}/{raw} rejected response_format ({str(e)[:70]}) — "
                                   f"sending unenforced; output_contract still validates (full reason on the "
@@ -3406,10 +3409,13 @@ def _call_once(model, prompt, max_tokens=None, system=None, reasoning=None, sche
                         if isinstance(e2, (_CallDeadline, *_og.resolve_deliberate_stop_types())):
                             raise                        # a wall-clock deadline HALTS — do not try the next rung
                         okw[_rung] = _saved               # that rung was not the problem — put it back
+                        if _rung == "response_format" and schema is not None:
+                            okw["messages"] = msgs
                         _last = e2
                 if r is None:
                     raise _last
             text = r.choices[0].message.content
+            _reply_refusal = getattr(r.choices[0].message, "refusal", None)
             _effort_sent = okw.get("reasoning_effort")   # okw is final here (post heal/drop) — the effort truly sent
             in_tok, out_tok = r.usage.prompt_tokens, getattr(r.usage, "completion_tokens", None)
             try:                                              # OpenAI auto-caches identical prefixes ≥1024 tok; unlike
@@ -3424,12 +3430,27 @@ def _call_once(model, prompt, max_tokens=None, system=None, reasoning=None, sche
             cost = pricing.realtime_cost(raw, in_tok, out_tok, cached_in_tok=_cache_read, cache_creation_tok=_cache_write, provider=prov)
         except Exception:
             cost = None  # model not in price table → shown as n/a
-        if prov == "anthropic" and schema is not None and _anthropic_reply_error is None:
-            from ... import output_contract as _anthropic_original_contract
-            _shape_ok, _, _shape_why = _anthropic_original_contract.check_item(text, schema)
+        _incomplete_finishes = frozenset(("length", "max_tokens", "MAX_TOKENS", "pause_turn",
+                                         "model_context_window_exceeded"))
+        _result_error_type = None
+        if _finish in _incomplete_finishes:
+            _anthropic_reply_error = "CutOffReply: provider finished with %s" % _finish
+            _result_error_type = "CutOffReply"
+        elif _finish in ("refusal", "content_filter", "SAFETY") or (prov != "anthropic" and _reply_refusal):
+            _anthropic_reply_error = "RefusedReply: %s" % (_reply_refusal if prov != "anthropic" else _finish)
+            _result_error_type = "RefusedReply"
+        if schema is not None and _anthropic_reply_error is None:
+            from ... import output_contract as _original_contract
+            from .schema import drop_openai_optional_nulls
+            _parsed, _salvaged = _original_contract.as_obj_lenient(text)
+            if prov == "openai" and isinstance(_parsed, dict):
+                _parsed = drop_openai_optional_nulls(_parsed, schema)
+                text = json.dumps(_parsed, ensure_ascii=False)
+            _shape_ok, _, _shape_why = _original_contract.check_item(text, schema)
             if not _shape_ok:
                 _anthropic_reply_error = "Original schema violation: " + _shape_why
                 _anthropic_schema_violation = True
+                _result_error_type = "SchemaViolation"
         return {**base, "text": text, "in_tok": in_tok, "out_tok": out_tok, "latency": dt, "cost": cost,
                 "cache_read_tok": _cache_read, "cache_write_tok": _cache_write,   # prompt-cache usage (feeds the receipt + reconcile)
                 "effort": _effort_sent,   # the reasoning_effort ACTUALLY sent (post heal/drop) = chosen_effort — the metered
@@ -3438,6 +3459,7 @@ def _call_once(model, prompt, max_tokens=None, system=None, reasoning=None, sche
                 # could NOT be honored — so spendrails/warden can READ and ABORT on it per call, not just via the counter.
                 "requested_effort": _eff_requested, "chosen_effort": _effort_sent, "effort_unhonored": _eff_unhonored,
                 "finish_reason": _finish, "executor": "api", "error": _anthropic_reply_error,
+                "error_type": _result_error_type,
                 "schema_fallback_reason": _anthropic_schema_fallback_reason,
                 "schema_violation": _anthropic_schema_violation}   # metered API path
     except Exception as e:
@@ -3844,7 +3866,7 @@ def _call_guarded(model, prompt, max_tokens=None, sig=None, retries=2, **kw):
         _executor = r.get("executor")
         _window_key = (f"lane:{_executor}" if _executor in (entry[0] for entry in _LANES.values())
                        else _win_vendor)
-        if r.get("error"):
+        if r.get("error") and r.get("error_type") != "CutOffReply":
             if _window_key and not r.get("_lane_window_recorded") and r.get("status_code") in (429, 529):
                 from ... import dispatch as _dsp       # this vendor's dynamic connection window (universal — NOT subtyped);
                 _dsp.shrink_connection_window(_window_key)   # the single window-LOSS point (its own handler propagates a stop)
@@ -3852,7 +3874,8 @@ def _call_guarded(model, prompt, max_tokens=None, sig=None, retries=2, **kw):
         # A limit that was never sent cannot have cut the reply. Most plan routes have no output limit and only estimate
         # the reply size, so a plan route's reply is compared with the limit that route says it sent, or with none.
         _limit_sent = r.get("output_limit_sent") if _window_key == f"lane:{_executor}" else budget
-        trunc = bulkgate.resolve_is_truncated(r.get("finish_reason"), r.get("out_tok"), _limit_sent)
+        trunc = (r.get("error_type") == "CutOffReply" or
+                 bulkgate.resolve_is_truncated(r.get("finish_reason"), r.get("out_tok"), _limit_sent))
         # REASONING MODELS SPEND THE BUDGET WHERE YOU CANNOT SEE IT. On gpt-5/o-series the hidden reasoning
         # tokens are billed against max_tokens, so a cap that looks generous — 4000 — can be consumed
         # entirely by reasoning, and what comes back is a well-formed response whose visible text is "".

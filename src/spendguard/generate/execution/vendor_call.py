@@ -67,7 +67,7 @@ def merge_anthropic_batch_schema(params, schema, name, model):
     """Put the shared schema request and any full prompt fallback into a batch row."""
     from .schema import json_schema_request
     schema_request = json_schema_request("anthropic", schema, name=name, model=model,
-                                         output_config=params.get("output_config"))
+                                         output_config=params.get("output_config"), route="batch_messages")
     schema_prompt = schema_request.pop("_schema_prompt", None)
     schema_request.pop("_schema_fallback_reason", None)
     if schema_prompt:

@@ -58,10 +58,10 @@ def _lane_called(model, schema):
 
 def main():
     results = []
-    ck(results, "STRICT schema on anthropic → lane SKIPPED (routed to the strict meter)",
-       _lane_called("anthropic:claude-opus-4-8", STRICT) is False)
-    ck(results, "STRICT schema on openai → lane SKIPPED (routed to the strict meter)",
-       _lane_called("openai:gpt-5.5", STRICT) is False)
+    ck(results, "STRICT schema on anthropic → lane USED with local validation",
+       _lane_called("anthropic:claude-opus-4-8", STRICT) is True)
+    ck(results, "STRICT schema on openai → lane USED with local validation",
+       _lane_called("openai:gpt-5.5", STRICT) is True)
     ck(results, "LENIENT schema on anthropic → lane USED (a lane can satisfy it; bulk $0 untouched)",
        _lane_called("anthropic:claude-opus-4-8", LENIENT) is True)
     ck(results, "LENIENT schema on zai → lane USED (compat $0 comprehension untouched)",

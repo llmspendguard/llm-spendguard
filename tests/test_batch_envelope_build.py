@@ -39,6 +39,11 @@ if os.environ.get(BATCH_ENVELOPE_TEST_ISOLATION_ENVIRONMENT_KEY) != BATCH_ENVELO
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
 
 from spendguard import submit, adapters, models   # noqa: E402
+from spendguard.store.reference_data import model_catalog  # noqa: E402
+
+_format_routes = model_catalog.catalog_pricing_metadata("structured_formats")["routes"]
+DOCUMENTED_BATCH_MODEL = next(model for model, facts in _format_routes.items()
+                              if facts.get("batch_chat", {}).get("method") == "chat_json_schema")
 
 
 def report_check(name, cond):
@@ -143,9 +148,10 @@ finally:
 
 print("\n-- structured output: `schema` binds the vendor's STRICT response_format on every line (the realtime binding) --")
 SCHEMA = {"type": "object", "properties": {"results": {"type": "array", "items": {"type": "object", "properties": {
-    "id": {"type": "string"}, "label": {"type": "string", "enum": ["a", "b"]}}, "required": ["id"]}}},
-    "required": ["results"]}
-_bs, _ = submit.build_chat_batch_jsonl(tasks_p, "gpt-5.6-luna", system="t", schema=SCHEMA, schema_name="cards")
+    "id": {"type": "string"}, "label": {"type": "string", "enum": ["a", "b"]}}, "required": ["id"],
+    "additionalProperties": False}}},
+    "required": ["results"], "additionalProperties": False}
+_bs, _ = submit.build_chat_batch_jsonl(tasks_p, DOCUMENTED_BATCH_MODEL, system="t", schema=SCHEMA, schema_name="cards")
 _rs = _read_built(_bs)
 os.unlink(_bs)
 fails += report_check("every body carries response_format.json_schema with strict=True and the caller's name",
@@ -162,25 +168,22 @@ os.unlink(_no)
 fails += report_check("no schema → no response_format (a caller that wants free text gets free text)",
                       all("response_format" not in r["body"] for r in _rn))
 
-print("\n-- a schema strict mode cannot serve is REFUSED at build, before any upload; no partial temp survives --")
+print("\n-- a schema strict mode cannot serve falls back to a whole-schema prompt --")
 OVER = {"type": "object", "properties": {f"f{i}": {"type": "string", "enum": [f"v{j}" for j in range(300)]}
                                           for i in range(4)}, "required": [f"f{i}" for i in range(4)]}   # 1200 > 1000
-_before = set(os.listdir(tempfile.gettempdir()))
-_refused = None
-try:
-    submit.build_chat_batch_jsonl(tasks_p, "gpt-5.6-luna", schema=OVER)
-except adapters.SchemaNotStrictExpressible as e:
-    _refused = str(e)
-fails += report_check("an over-limit enum schema raises SchemaNotStrictExpressible (typed, not a 400 per row later)",
-                      _refused is not None and "1200" in _refused and str(adapters.OPENAI_STRICT_MAX_ENUM_VALUES) in _refused)
-_leaked = [p for p in set(os.listdir(tempfile.gettempdir())) - _before if p.startswith("spendguard-batch-req-")]
-fails += report_check("the refusal leaves NO partial envelope behind", not _leaked)
+_over_path, _ = submit.build_chat_batch_jsonl(tasks_p, DOCUMENTED_BATCH_MODEL, schema=OVER)
+_over_rows = _read_built(_over_path)
+os.unlink(_over_path)
+fails += report_check("an over-limit enum schema builds with its whole contract in the prompt",
+                      all("response_format" not in row["body"] and
+                          json.loads(row["body"]["messages"][0]["content"].splitlines()[-1]) == OVER
+                          for row in _over_rows))
 
 print("\n-- per-task overrides: a line's own system / schema win; lines without them use the shared defaults --")
 MIX = [{"custom_id": "shared", "content": "x"},
        {"custom_id": "own", "content": "y", "system": "OWN SYSTEM", "schema": SCHEMA, "schema_name": "own_shape"}]
 mix_p = _write_tasks(MIX)
-_bm, nm = submit.build_chat_batch_jsonl(mix_p, "gpt-5.6-luna", system="SHARED")
+_bm, nm = submit.build_chat_batch_jsonl(mix_p, DOCUMENTED_BATCH_MODEL, system="SHARED")
 _rm = {r["custom_id"]: r["body"] for r in _read_built(_bm)}
 os.unlink(_bm)
 os.unlink(mix_p)

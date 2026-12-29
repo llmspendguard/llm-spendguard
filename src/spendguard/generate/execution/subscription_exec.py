@@ -179,12 +179,17 @@ def usage():
     return lane_quota.cached_usage(_usage_cache, _USAGE_TTL_S, _fetch_usage)
 
 
-def run_prompt(prompt, system=None, model=None, timeout=TIMEOUT_S, reasoning=None, max_tokens=None):   # reasoning + max_tokens: protocol-uniform; the Claude CLI has no one-shot effort/output-cap flag → accepted, not enforced
+LANE_SUPPORTS_SCHEMA_OPTION = True
+
+
+def run_prompt(prompt, system=None, model=None, timeout=TIMEOUT_S, reasoning=None, max_tokens=None,
+               schema=None):   # reasoning + max_tokens: protocol-uniform; the Claude CLI has no one-shot effort/output-cap flag → accepted, not enforced
     """→ {text, in_tok, out_tok, latency, error} from one headless plan-billed completion. `model` = the
     API model id the caller would have used — mapped to the matching plan tier so subscription execution
     never upgrades a haiku-class meta prompt to the default (top) tier."""
     from ... import execution_journal
     from . import execution_accessors
+    from .schema import plan_cli_prompt_with_schema
     from spendguard.manage.admission import SpendGateRefused
     subscription_exec_durable_dispatch_id = execution_journal.current_durable_execution_id()
     subscription_exec_delegate_process_runner = (execution_journal.run_durable_delegate_subprocess
@@ -192,6 +197,8 @@ def run_prompt(prompt, system=None, model=None, timeout=TIMEOUT_S, reasoning=Non
     exe = _bin()
     if not exe:
         return {"error": "claude CLI not found"}
+    if schema is not None:
+        system = plan_cli_prompt_with_schema(system or "", schema)
     from .lane_health import refuse_uncarriable_lane_prompt
     if refusal := refuse_uncarriable_lane_prompt("claude-code", prompt, system, as_argument=True):
         return refusal
@@ -202,6 +209,16 @@ def run_prompt(prompt, system=None, model=None, timeout=TIMEOUT_S, reasoning=Non
         cmd += ["--model", alias]
     if system:
         cmd += ["--append-system-prompt", system]
+    schema_option_reason = None
+    schema_option_used = False
+    if schema is not None:
+        from .schema import (installed_schema_option_fact, plan_cli_schema_text,
+                             rejected_schema_option_diagnostic, PLAN_JSON_SCHEMA_OPTION)
+        if installed_schema_option_fact(exe, PLAN_JSON_SCHEMA_OPTION):
+            cmd += [PLAN_JSON_SCHEMA_OPTION, plan_cli_schema_text(schema)]
+            schema_option_used = True
+        else:
+            schema_option_reason = "installed Claude CLI lacks --json-schema; prompt and local check used"
     from . import adapters
     env = adapters.claude_plan_child_env(exe, model)   # strip EVERY provider's metered key/auth-token/base-url and expose its runtime
     #                                   serves this; the claude-code lane must never fall back onto a metered
@@ -214,6 +231,13 @@ def run_prompt(prompt, system=None, model=None, timeout=TIMEOUT_S, reasoning=Non
         try:
             r = subscription_exec_delegate_process_runner(cmd, admit_spawn=execution_accessors.admit_prepared_provider_call, capture_output=True, timeout=timeout, env=env,
                                stdin=subprocess.DEVNULL, cwd=neutral_cwd)
+            from .subscription_cli_results import decode_lane_completed_output
+            r = decode_lane_completed_output(r)
+            if schema_option_used and rejected_schema_option_diagnostic(exe, PLAN_JSON_SCHEMA_OPTION, r):
+                schema_option_reason = "installed Claude CLI rejected --json-schema; prompt and local check used"
+                r = subscription_exec_delegate_process_runner(cmd[:-2], admit_spawn=execution_accessors.admit_prepared_provider_call,
+                                      capture_output=True, timeout=max(0, timeout - (time.monotonic() - t0)),
+                                      env=env, stdin=subprocess.DEVNULL, cwd=neutral_cwd)
         except SpendGateRefused:
             raise
         except subprocess.TimeoutExpired as timeout_error:
@@ -276,6 +300,8 @@ def run_prompt(prompt, system=None, model=None, timeout=TIMEOUT_S, reasoning=Non
     res = {"text": text, "in_tok": _in, "out_tok": _out, "latency": time.monotonic() - t0, "error": None,
            "in_tok_basis": vendor_input_token_basis(_in_cli) or IN_TOK_SPENDGUARD_ESTIMATE}
     res.update(adapters.claude_plan_finish_reason_fields(d, split))
+    if schema_option_reason:
+        res["schema_fallback_reason"] = schema_option_reason
     if _estimated:
         res["tok_estimated"] = True
     return res

@@ -743,8 +743,12 @@ def _codex_structured_error_code(payload):
     return None
 
 
+LANE_SUPPORTS_SCHEMA_OPTION = True
+
+
 def run_prompt(prompt, system=None, model=None, timeout=TIMEOUT_S, reasoning=None, max_tokens=None,
-               sandbox="read-only", cwd=None, recycle_on_timeout=None, delegate_context=False):
+               sandbox="read-only", cwd=None, recycle_on_timeout=None, delegate_context=False,
+               schema=None):
     """→ {text, in_tok, out_tok, latency, error} from one headless plan-billed Codex run. `system` is
     prepended to the prompt (codex exec has no separate system slot for one-shot prompt mode). `model` IS
     forwarded to `codex -m` when given (e.g. gpt-5.5), so the recorded model is the one that actually ran —
@@ -770,14 +774,15 @@ def run_prompt(prompt, system=None, model=None, timeout=TIMEOUT_S, reasoning=Non
             resolved_cwd = os.path.abspath(os.path.expanduser(os.fspath(cwd)))
         return _run_prompt_in_cwd(prompt, system=system, model=model, timeout=timeout, reasoning=reasoning,
                                   max_tokens=max_tokens, sandbox=sandbox, cwd=resolved_cwd,
-                                  recycle_on_timeout=recycle_on_timeout, delegate_context=delegate_context)
+                                  recycle_on_timeout=recycle_on_timeout, delegate_context=delegate_context,
+                                  schema=schema)
     finally:
         if neutral_cwd:
             shutil.rmtree(neutral_cwd, ignore_errors=True)
 
 
 def run_cold_prompt(prompt, model=None, thread=None, reasoning=None, sandbox="read-only", cwd=None,
-                    timeout=None, recycle_on_timeout=None):
+                    timeout=None, recycle_on_timeout=None, schema=None):
     """Run one tracked cold Codex request with the warm broker's argument and result contract."""
     del recycle_on_timeout
     if sandbox not in ("read-only", "workspace-write"):
@@ -785,6 +790,9 @@ def run_cold_prompt(prompt, model=None, thread=None, reasoning=None, sandbox="re
     executable = _bin()
     if not executable:
         return {"error": "codex CLI unavailable for cold reentrancy diversion"}
+    if schema is not None:
+        from .schema import plan_cli_prompt_with_schema
+        prompt = plan_cli_prompt_with_schema(prompt, schema)
     from .lane_health import refuse_uncarriable_lane_prompt
     if refusal := refuse_uncarriable_lane_prompt("codex", prompt, as_argument=True):
         return refusal
@@ -811,6 +819,19 @@ def run_cold_prompt(prompt, model=None, thread=None, reasoning=None, sandbox="re
                        CODEX_SKIP_REPOSITORY_CHECK_FLAG, *_plugin_disable_flags(), *_mcp_disable_flags()]
             if model:
                 command.extend((CODEX_MODEL_FLAG, model))
+            schema_option_index = None
+            schema_option_reason = None
+            if schema is not None:
+                from .schema import (CODEX_OUTPUT_SCHEMA_OPTION, installed_schema_option_fact,
+                                     plan_cli_schema_text, rejected_schema_option_diagnostic)
+                if installed_schema_option_fact(executable, CODEX_OUTPUT_SCHEMA_OPTION):
+                    schema_path = os.path.join(output_directory, "output-schema.json")
+                    with open(schema_path, "w", encoding="utf-8") as schema_stream:
+                        schema_stream.write(plan_cli_schema_text(schema))
+                    schema_option_index = len(command)
+                    command.extend((CODEX_OUTPUT_SCHEMA_OPTION, schema_path))
+                else:
+                    schema_option_reason = "installed Codex CLI lacks --output-schema; prompt and local check used"
             effort = _codex_effort(reasoning)
             if effort:
                 command.extend((CODEX_CONFIG_OVERRIDE_FLAG, f'model_reasoning_effort="{effort}"'))
@@ -820,6 +841,13 @@ def run_cold_prompt(prompt, model=None, thread=None, reasoning=None, sandbox="re
             started_at = time.monotonic()
             try:
                 completed = _run_cold_codex_with_reaper(command, resolved_timeout, environment, resolved_cwd)
+                if schema_option_index is not None and rejected_schema_option_diagnostic(
+                        executable, CODEX_OUTPUT_SCHEMA_OPTION, completed):
+                    schema_option_reason = "installed Codex CLI rejected --output-schema; prompt and local check used"
+                    plain_command = command[:schema_option_index] + command[schema_option_index + 2:]
+                    completed = _run_cold_codex_with_reaper(
+                        plain_command, max(0, resolved_timeout - (time.monotonic() - started_at)),
+                        environment, resolved_cwd)
             except subprocess.TimeoutExpired as error:
                 return {"error": f"cold codex execution timed out after {resolved_timeout} seconds",
                         "thread": _codex_thread_from_events(error.output) or thread,
@@ -838,7 +866,8 @@ def run_cold_prompt(prompt, model=None, thread=None, reasoning=None, sandbox="re
             if not answer:
                 return {"error": "cold codex execution produced an empty final message", "thread": thread}
             return {"text": answer, "thread": thread, "error": None,
-                    "latency": round(time.monotonic() - started_at, 2), "effort": effort}
+                    "latency": round(time.monotonic() - started_at, 2), "effort": effort,
+                    **({"schema_fallback_reason": schema_option_reason} if schema_option_reason else {})}
     finally:
         if leased_thread:
             from ...execution_journal import settle_execution_codex_session as settle_codex_session_lease
@@ -848,7 +877,8 @@ def run_cold_prompt(prompt, model=None, thread=None, reasoning=None, sandbox="re
 
 
 def _run_prompt_in_cwd(prompt, system=None, model=None, timeout=TIMEOUT_S, reasoning=None, max_tokens=None,
-                       sandbox="read-only", cwd=None, recycle_on_timeout=None, delegate_context=False):
+                       sandbox="read-only", cwd=None, recycle_on_timeout=None, delegate_context=False,
+                       schema=None):
     """Execute after ``run_prompt`` has resolved and, when needed, owned the task working directory."""
     _eff = _codex_effort(reasoning)   # the effort ACTUALLY applied on this lane (Codex's own scale: 'minimal'→'none').
     #                                   Reported on the result so the ledger records what RAN, not the requested tier —
@@ -861,17 +891,33 @@ def _run_prompt_in_cwd(prompt, system=None, model=None, timeout=TIMEOUT_S, reaso
     if _daemon_enabled():
         from ... import execution_journal
         from ...manage.token_operations import token_operations_accessors
+        from .schema import codex_warm_output_schema_fact, rejected_codex_warm_output_schema_diagnostic
         _full = (f"{system.strip()}\n\n{prompt}" if system else prompt)
+        if schema is not None:
+            from .schema import plan_cli_prompt_with_schema
+            _full = plan_cli_prompt_with_schema(_full, schema)
         _t0 = time.monotonic()
         from . import execution_accessors
         admission = execution_accessors.bulk_fan_admission_context.get()
         admission_options = ({"admission_deadline": admission[0], "admission_callback": admission[1],
                               "task_deadlines": admission[2]}
                              if admission is not None else {})
+        executable = _bin()
+        send_schema = schema is not None and codex_warm_output_schema_fact(executable)
+        schema_option_reason = ("installed Codex app-server rejected outputSchema; prompt and local check used"
+                                if schema is not None and not send_schema else None)
         try:
             _r = token_operations_accessors.resolve_run_warm(
                 _full, model=model, reasoning=reasoning, sandbox=sandbox, cwd=cwd,
-                timeout=timeout, recycle_on_timeout=recycle_on_timeout, **admission_options)
+                timeout=timeout, recycle_on_timeout=recycle_on_timeout,
+                **({"output_schema": schema} if send_schema else {}),
+                **admission_options)
+            if send_schema and rejected_codex_warm_output_schema_diagnostic(executable, _r):
+                schema_option_reason = "installed Codex app-server rejected outputSchema; prompt and local check used"
+                _r = token_operations_accessors.resolve_run_warm(
+                    _full, model=model, reasoning=reasoning, sandbox=sandbox, cwd=cwd,
+                    timeout=max(0, (TIMEOUT_S if timeout is None else timeout) - (time.monotonic() - _t0)),
+                    recycle_on_timeout=recycle_on_timeout, **admission_options)
         except execution_journal.DurableExecutionPersistenceError:
             raise
         except Exception as _e:
@@ -889,7 +935,8 @@ def _run_prompt_in_cwd(prompt, system=None, model=None, timeout=TIMEOUT_S, reaso
                     AgentTurn.COMPLETION_FIELD: codex_warm_turn_completion(_r.get("turn_status")),
                     "thread": _r.get("thread"), "turn": _r.get("turn"), "process_pid": _r.get("process_pid"),
                     "latency": round(time.monotonic() - _t0, 2), "effort": _eff, "error": None,
-                    "sandbox": _r.get("sandbox"), "sandbox_policy": _r.get("sandbox_policy")}
+                    "sandbox": _r.get("sandbox"), "sandbox_policy": _r.get("sandbox_policy"),
+                    **({"schema_fallback_reason": schema_option_reason} if schema_option_reason else {})}
         _derr = _r.get("error") or "codex warm admission returned no final message"
         provider_error = _r.get("provider_error")
         structured_status = _codex_structured_http_status(provider_error)

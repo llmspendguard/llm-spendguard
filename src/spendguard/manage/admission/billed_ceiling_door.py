@@ -255,7 +255,12 @@ def _eval_pricing_request(judge, prompt, schema, output_cap):
         request = {"model": raw, "max_tokens": output_cap,
                    "messages": [{"role": "system", "content": _EVAL_SYS},
                                 {"role": "user", "content": prompt}]}
-        request.update(json_schema_request("openai" if provider == "openai" else "compat", schema))
+        schema_request = json_schema_request("openai" if provider == "openai" else "compat",
+                                             schema, model=raw)
+        schema_prompt = schema_request.pop("_schema_prompt", None)
+        if schema_prompt:
+            request["messages"][0]["content"] += "\n\n" + schema_prompt
+        request.update(schema_request)
         apply_model_call_params(raw, request, dialect="openai")
     return provider, raw, request
 

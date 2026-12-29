@@ -82,11 +82,11 @@ adapters._call_once("anthropic:claude-opus-4-8", "solve this", reasoning="high",
 ck("a thinking block was sent, budget from the fact",
    isinstance(_seen["kw"].get("thinking"), dict) and _seen["kw"]["thinking"].get("budget_tokens") == 8000)
 
-print("-- anthropic: reasoning + schema → NO thinking (the forced-tool conflict) --")
+print("-- anthropic: reasoning + schema → thinking remains available --")
 _seen["kw"] = None
 adapters._call_once("anthropic:claude-opus-4-8", "solve this", reasoning="high", max_tokens=20000,
                     schema={"type": "object", "properties": {"x": {"type": "string"}}})
-ck("no thinking block when a schema is forced", "thinking" not in (_seen["kw"] or {}))
+ck("thinking block remains with the schema request", "thinking" in (_seen["kw"] or {}))
 
 print("-- anthropic: a thinking rejection FAILS OPEN (retry once without it) --")
 _reject_thinking["v"] = True
