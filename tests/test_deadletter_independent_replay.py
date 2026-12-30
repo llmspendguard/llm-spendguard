@@ -20,7 +20,6 @@ from spendguard.store.money_ledger.ledger_deadletter import drain_spend_deadlett
 from spendguard.store.money_ledger import ledger_deadletter
 from spendguard.store.money_ledger.ledger_writer import append_spend_deadletter_event
 from spendguard.manage import token_operations
-from spendguard import config
 
 INDEPENDENT_REPLAY_HOME = Path(os.environ["INDEPENDENT_REPLAY_TEST_HOME"])
 INDEPENDENT_REPLAY_CHARGE = {"provider": "fixture", "model": "fixture", "kind": "fixture", "cost": "0.017"}
@@ -46,11 +45,12 @@ def independent_replay_ledger_count():
 
 
 def independent_replay_handoff_outcome_path(spool):
-    journals = list(spool.parent.glob(
-        spool.name + config.LEDGER_DEADLETTER_SIDE_SUFFIX + "*" +
-        ledger_deadletter.LEDGER_DEADLETTER_OUTCOME_SUFFIX))
-    assert len(journals) == 1, journals
-    return journals[0]
+    return spool.with_name(spool.name + ledger_deadletter.LEDGER_DEADLETTER_OUTCOME_SUFFIX)
+
+
+def independent_replay_review_rows(spool):
+    review = spool.with_name(spool.name + ".review.jsonl")
+    return [json.loads(line)["row"] for line in review.read_text().splitlines()]
 
 
 def independent_replay_mock_apply_into(seen):
@@ -82,7 +82,8 @@ def test_independent_replay_gap_lease_charge_and_crash_before_shrink():
         assert report["retained"] == 1 and report["committed"] == 2, report
         assert len(applied) == 2
     assert independent_replay_ledger_count() == before + 1
-    assert [json.loads(line) for line in spool.read_text().splitlines()] == [INDEPENDENT_REPLAY_GAP]
+    assert spool.read_text() == ""
+    assert [json.loads(row) for row in independent_replay_review_rows(spool)] == [INDEPENDENT_REPLAY_GAP]
 
 
 def test_independent_replay_supersedes_old_conversation_intent_without_blocking_another():
@@ -112,7 +113,8 @@ def test_independent_replay_undecodable_middle_does_not_hold_later_rows():
         report = drain_spend_deadletter_events([spool])
     assert report["committed"] == 2 and report["retained"] == 1, report
     assert len(applied) == 2
-    assert spool.read_bytes() == b"{invalid\n"
+    assert spool.read_bytes() == b""
+    assert independent_replay_review_rows(spool) == ["{invalid\n"]
 
 
 def test_independent_replay_large_spool_drains_in_steps_with_small_outcomes():
@@ -149,10 +151,9 @@ def test_independent_replay_outcome_line_tracks_one_change_behind_many_reviews()
     assert report["committed"] == 1 and report["retained"] == len(review_rows), report
     apply_lease.assert_called_once()
     outcomes = independent_replay_handoff_outcome_path(spool)
-    retained = [json.loads(line) for line in outcomes.read_text().splitlines() if json.loads(line)["outcome"] == "retained"]
-    assert retained
-    assert retained[-1]["reasons"] == {"realtime log capture gap requires review": len(review_rows)}
-    assert retained[-1]["evidence_digest"]
+    retained = independent_replay_review_rows(spool)
+    assert len(retained) == len(review_rows)
+    assert all(json.loads(row) == INDEPENDENT_REPLAY_GAP for row in retained)
     assert max(len(line) for line in outcomes.read_bytes().splitlines()) < INDEPENDENT_REPLAY_OUTCOME_MAX_BYTES
 
 

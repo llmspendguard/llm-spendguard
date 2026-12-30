@@ -28,6 +28,7 @@ import logging
 import copy
 import functools
 import inspect
+from pathlib import Path
 from types import MappingProxyType, MethodType
 from .schema_indexes import ensure_ordered_indexes_coverage
 from decimal import Decimal, InvalidOperation, getcontext
@@ -37,6 +38,7 @@ from .ledger_schema_migrations import (own_spend_ledger_schema_reads, nano_schem
                                       ensure_ledger_utc_ms_column, LEDGER_OCCURRED_AT_UTC_MS_COLUMN,
                                       SPEND_EVENTS_OCCURRED_AT_UTC_MS_INDEX)
 from ...money_scale import NANO_USD_PER_USD, usd_to_nano_usd, nano_usd_to_usd, assert_nano_total_matches, real_usd_to_nano_usd
+from .ledger_deadletter_row_shapes import spend_deadletter_row_shape_reason
 
 getcontext().prec = 34   # ample for exact money arithmetic (28 is the default; money never needs more than this)
 
@@ -1856,7 +1858,6 @@ def orchestrate_spend_deadletter_catchup(paths, stage_replay, owner_lock_name, u
                                          max_step_rows):
     """Let one owner replay short steps, releasing the live spool between them."""
     import fcntl
-    from spendguard.store.configuration import sync_published_directory
     from .ledger_writer import spend_deadletter_side_paths, LEDGER_DEADLETTER_SIDE_COORD_SUFFIX
     from .ledger_writer import LEDGER_DEADLETTER_LOCK_SUFFIX, LEDGER_DEADLETTER_SIDE_SUFFIX
     from .ledger_writer import LEDGER_DEADLETTER_SIDE_SEQUENCE_WIDTH
@@ -1911,8 +1912,7 @@ def orchestrate_spend_deadletter_catchup(paths, stage_replay, owner_lock_name, u
                         fcntl.flock(coordinator.fileno(), fcntl.LOCK_EX)
                         try:
                             if current.exists() and not current.stat().st_size:
-                                current.unlink()
-                                sync_published_directory(current.parent)
+                                cleanup_finished_spend_deadletter_side(current)
                         finally:
                             fcntl.flock(coordinator.fileno(), fcntl.LOCK_UN)
         total["retained"] = sum(step["retained"] for step in final_steps.values())
@@ -1922,6 +1922,30 @@ def orchestrate_spend_deadletter_catchup(paths, stage_replay, owner_lock_name, u
         if first_step_error is not None:
             raise first_step_error
     return total
+
+
+def cleanup_finished_spend_deadletter_side(side_path):
+    """Retire a folded side and its old journal under the sole replay owner."""
+    from .ledger_writer import LEDGER_DEADLETTER_LOCK_SUFFIX
+    from pathlib import Path
+    from spendguard.store.configuration import publish_verified_gzip_segment, sync_published_directory
+    side_path = Path(side_path)
+    legacy_outcome = side_path.with_name(side_path.name + LEDGER_DEADLETTER_OUTCOME_SUFFIX)
+    for legacy in (legacy_outcome, legacy_outcome.with_name(
+            legacy_outcome.name + LEDGER_DEADLETTER_OUTCOME_PENDING_SUFFIX)):
+        if legacy.exists():
+            with legacy.open("rb") as source:
+                digest = hashlib.file_digest(source, "sha256").hexdigest()
+            main_outcome = spend_deadletter_outcome_path(side_path)
+            archive = main_outcome.with_name(main_outcome.name + "." + digest + LEDGER_DEADLETTER_OUTCOME_ARCHIVE_SUFFIX)
+            publish_verified_gzip_segment(archive, source=legacy)
+            legacy.unlink()
+    # Only the replay owner locks a side path. The coordinator remains stable,
+    # so a live writer can never enter this retired side after its lock vanishes.
+    for suffix in (LEDGER_DEADLETTER_LOCK_SUFFIX, LEDGER_DEADLETTER_OUTCOME_SUFFIX + LEDGER_DEADLETTER_LOCK_SUFFIX):
+        side_path.with_name(side_path.name + suffix).unlink(missing_ok=True)
+    side_path.unlink()
+    sync_published_directory(side_path.parent)
 
 
 def handoff_spend_deadletter_backlog(candidate, coordinator_suffix, main_lock_suffix, side_suffix,
@@ -2017,3 +2041,196 @@ def apply_batched_spooled_leases(lease_rows, rollback_lines, retained, recovered
         lease_payload["retry_error"] = repr(lease_error)
         rollback_lines[number] = json.dumps(lease_payload) + "\n"
         retained.append((number, rollback_lines[number]))
+
+
+LEDGER_DEADLETTER_OUTCOME_SUFFIX = ".outcomes.jsonl"
+
+LEDGER_DEADLETTER_OUTCOME_PENDING_SUFFIX = ".pending"
+
+LEDGER_DEADLETTER_OUTCOME_ARCHIVE_SUFFIX = ".gz"
+
+LEDGER_DEADLETTER_REVIEW_SUFFIX = ".review.jsonl"
+
+LEDGER_DEADLETTER_OWNER_LOCK_NAME = "spend_deadletter_replay_owner"
+
+LEDGER_DEADLETTER_RETRY_LIMIT = config.LEDGER_DEADLETTER_RETRY_LIMIT
+
+def spend_deadletter_retry_limit():
+    """Read the validated retry budget shared by replay and review health."""
+    retry_limit = int(config._cfg_get("ledger", "deadletter_retry_limit", LEDGER_DEADLETTER_RETRY_LIMIT))
+    if retry_limit <= 0:
+        raise ValueError("ledger.deadletter_retry_limit must be positive")
+    return retry_limit
+
+def decode_spend_deadletter_spool_line(line):
+    """Decode a complete spool line or name why it needs review."""
+    try:
+        line.encode("utf-8")
+    except UnicodeEncodeError:
+        return None, "spool line is not valid UTF-8"
+    try:
+        return json.loads(line), None
+    except json.JSONDecodeError:
+        return None, "invalid JSON spool line"
+
+def spend_deadletter_base_path(retry_path):
+    """Resolve a published sidecar to its one durable list."""
+    import uuid
+    from .ledger_writer import LEDGER_DEADLETTER_SIDE_SUFFIX, LEDGER_DEADLETTER_SIDE_SEQUENCE_WIDTH
+    retry_path = Path(retry_path)
+    base, separator, side_id = retry_path.name.rpartition(LEDGER_DEADLETTER_SIDE_SUFFIX)
+    sequence, hyphen, identifier = side_id.partition("-")
+    if separator and hyphen and len(sequence) == LEDGER_DEADLETTER_SIDE_SEQUENCE_WIDTH and sequence.isdecimal():
+        try:
+            if uuid.UUID(hex=identifier).hex == identifier:
+                return retry_path.with_name(base)
+        except ValueError:
+            pass
+    return retry_path
+
+def spend_deadletter_review_path(retry_path):
+    """Name the human review file beside the durable list."""
+    source = spend_deadletter_base_path(retry_path)
+    return source.with_name(source.name + LEDGER_DEADLETTER_REVIEW_SUFFIX)
+
+def spend_deadletter_review_source_id(retry_path, source_stat, number, line):
+    """Identify one source occurrence across a crash before queue shrink."""
+    identity = (str(retry_path), source_stat.st_dev, source_stat.st_ino,
+                getattr(source_stat, "st_birthtime", None), number, line)
+    return hashlib.sha256(repr(identity).encode(
+        "utf-8", errors="surrogateescape")).hexdigest()
+
+def append_reviewed_spend_deadletter_rows(retry_path, reviewed_rows):
+    """Persist uniquely identified review evidence before its queue is shrunk."""
+    review_path = spend_deadletter_review_path(retry_path)
+    existing = set()
+    if review_path.exists():
+        with review_path.open("r+b") as reviewed:
+            complete_end = 0
+            while line := reviewed.readline():
+                if not line.endswith(b"\n"):
+                    break
+                complete_end = reviewed.tell()
+                try:
+                    existing.add(json.loads(line)["source_id"])
+                except (ValueError, UnicodeError, KeyError, TypeError):
+                    continue
+            if reviewed.tell() != complete_end:
+                reviewed.truncate(complete_end)
+                reviewed.flush()
+                os.fsync(reviewed.fileno())
+    with review_path.open("ab") as reviewed:
+        for record in reviewed_rows:
+            if record["source_id"] not in existing:
+                reviewed.write((json.dumps(record, ensure_ascii=True) + "\n").encode("ascii"))
+                existing.add(record["source_id"])
+        reviewed.flush()
+        os.fsync(reviewed.fileno())
+    from spendguard.store.configuration import sync_published_directory
+    sync_published_directory(review_path.parent)
+
+def partition_spend_deadletter_review_rows(retry_path, retained, retry_limit):
+    """Separate terminal evidence from replayable rows before queue replacement."""
+    source_stat = retry_path.stat()
+    reviewed = []
+    replayable = []
+    for number, line in retained:
+        payload, reason = decode_spend_deadletter_spool_line(line)
+        if reason is None:
+            reason = spend_deadletter_retention_reason(payload, retry_limit)
+        if reason is None:
+            replayable.append((number, line))
+            continue
+        recorded = payload.get("spooled_at") if isinstance(payload, dict) else None
+        reviewed.append({
+            "source_id": spend_deadletter_review_source_id(retry_path, source_stat, number, line),
+            "row": line, "reason": reason,
+            "recorded_at": recorded if isinstance(recorded, (int, float)) else source_stat.st_mtime,
+            "age_is_lower_bound": not isinstance(recorded, (int, float)),
+        })
+    return reviewed, replayable
+
+def spend_deadletter_outcome_path(retry_path):
+    """Name the live outcome journal beside its spool."""
+    source = spend_deadletter_base_path(retry_path)
+    return source.with_name(source.name + LEDGER_DEADLETTER_OUTCOME_SUFFIX)
+
+def spend_deadletter_review_timestamp_from_line(line, fallback, retry_limit):
+    """Describe an unappliable source row using the replay classifier."""
+    payload, reason = decode_spend_deadletter_spool_line(line)
+    if reason is None:
+        reason = spend_deadletter_retention_reason(payload, retry_limit)
+    if reason is None:
+        return None
+    recorded = payload.get("spooled_at") if isinstance(payload, dict) else None
+    return ((recorded, False, reason) if isinstance(recorded, (int, float))
+            else (fallback, True, reason))
+
+def iter_spend_deadletter_review_timestamps(retry_path):
+    """Yield age and reason for review rows in old queues and the review file."""
+    retry_path = Path(retry_path)
+    from .ledger_writer import spend_deadletter_side_paths
+    retry_limit = spend_deadletter_retry_limit()
+    for source in (retry_path, *spend_deadletter_side_paths(retry_path)):
+        try:
+            source_stat = source.stat()
+            fallback = source_stat.st_mtime
+            with source.open(encoding="utf-8", errors="surrogateescape") as spool:
+                for number, line in enumerate(spool):
+                    timestamp = spend_deadletter_review_timestamp_from_line(line, fallback, retry_limit)
+                    if timestamp is not None:
+                        yield (*timestamp, spend_deadletter_review_source_id(source, source_stat, number, line))
+        except FileNotFoundError:
+            continue
+    review = spend_deadletter_review_path(retry_path)
+    try:
+        fallback = review.stat().st_mtime
+        with review.open(encoding="utf-8", errors="surrogateescape") as reviewed:
+            for line in reviewed:
+                try:
+                    record = json.loads(line)
+                except (ValueError, UnicodeError):
+                    yield fallback, True, "invalid review file record", None
+                    continue
+                recorded = record.get("recorded_at")
+                reason = record.get("reason", "review reason missing")
+                yield ((recorded, bool(record.get("age_is_lower_bound")), reason, record.get("source_id"))
+                       if isinstance(recorded, (int, float)) else (fallback, True, reason, record.get("source_id")))
+    except FileNotFoundError:
+        pass
+
+def spend_deadletter_review_health(retry_paths):
+    """Count known human-review row classes without changing retry evidence."""
+    # The oldest age is computed from all diagnostic rows across all tiers.
+    # A missing timestamp is reported as an estimate, not silently asserted.
+    now = time.time()
+    count = 0
+    oldest = None
+    estimated = False
+    reasons = {}
+    seen = set()
+    for retry_path in retry_paths:
+        for recorded, lower_bound, reason, source_id in iter_spend_deadletter_review_timestamps(retry_path):
+            if source_id is not None and source_id in seen:
+                continue
+            if source_id is not None:
+                seen.add(source_id)
+            count += 1
+            estimated |= lower_bound
+            oldest = recorded if oldest is None else min(oldest, recorded)
+            reasons[reason] = reasons.get(reason, 0) + 1
+    return {"count": count, "oldest_age_s": max(0.0, now - oldest) if oldest is not None else 0.0,
+            "age_is_lower_bound": estimated, "reasons": reasons}
+
+def spend_deadletter_retention_reason(payload, retry_limit):
+    """Name rows this reader will not replay; None means the row is replayable."""
+    shape_reason = spend_deadletter_row_shape_reason(payload)
+    if shape_reason:
+        return shape_reason
+    try:
+        attempts = int(payload.get("retry_attempts", 0))
+    except (TypeError, ValueError, OverflowError):
+        return "invalid retry_attempts in spool row"
+    if attempts >= retry_limit:
+        return "retry limit exhausted; evidence retained"
+    return None

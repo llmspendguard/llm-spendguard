@@ -145,6 +145,8 @@ _CONFIG_SCHEMA_BASE_SETTINGS = [
            "Positive bounded wait for a live spend retry writer before it writes a durable side entry."),
           ("deadletter_outcome_max_bytes", config.LEDGER_DEADLETTER_OUTCOME_MAX_BYTES, "int",
            "Positive outcome journal size at which its background owner rotates a verified compressed segment."),
+          ("deadletter_retry_limit", config.LEDGER_DEADLETTER_RETRY_LIMIT, "int",
+           "Positive maximum replay attempts before a spend retry row requires human review."),
       )],
     *[dict(section="distribute", key=key, store="config.json:distribute." + key,
            env=None, default=default, kind=kind, secret=False, desc=desc)

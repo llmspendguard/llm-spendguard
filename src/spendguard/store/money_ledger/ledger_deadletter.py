@@ -17,22 +17,26 @@ from .ledger_deadletter_outcomes import (
     SPEND_DEADLETTER_LEGACY_CHARGE_FIELDS,
     persist_spend_deadletter_outcome, spend_deadletter_retention_reason,
     journal_changed_spend_deadletter_retention, replace_changed_spend_deadletter_spool,
+    append_reviewed_spend_deadletter_rows,
+    partition_spend_deadletter_review_rows,
+    decode_spend_deadletter_spool_line, spend_deadletter_retry_limit,
+    LEDGER_DEADLETTER_OWNER_LOCK_NAME, LEDGER_DEADLETTER_RETRY_LIMIT as LEDGER_DEADLETTER_RETRY_LIMIT,
 )
 from .ledger_writer import (require_ledger_writer_request_live,
                             current_ledger_writer_connection,
                             isolate_nested_ledger_write, ledger_connection_commit_deferred,
-                            locked_spend_deadletter_path, append_spend_deadletter_event)
+                            locked_spend_deadletter_path, append_spend_deadletter_event as append_spend_deadletter_event)
 from .ledger_writer import LEDGER_DEADLETTER_LOCK_SUFFIX as LEDGER_DEADLETTER_LOCK_SUFFIX
 from .ledger import orchestrate_spend_deadletter_catchup, scan_last_spooled_lease_intents, apply_batched_spooled_leases
 
-LEDGER_DEADLETTER_RETRY_LIMIT = 3
 LEDGER_DEADLETTER_UNTOUCHED_REASON = "drain step limit reached"
-LEDGER_DEADLETTER_OWNER_LOCK_NAME = "spend_deadletter_replay_owner"
+
 
 
 def append_spend_deadletter_outcome_event(path, payload):
-    """Journal a replay outcome without diverting it into the live side queue."""
-    return append_spend_deadletter_event(path, payload, allow_side=False)
+    """Journal under the catch-up owner's one outcome log for this list."""
+    from .ledger_writer import append_locked_spend_deadletter_event
+    append_locked_spend_deadletter_event(path, payload)
 
 
 def validate_spooled_billed_violation(violation):
@@ -98,9 +102,7 @@ def lease_intent_waits_for_earlier_spooled_intent(payload, waiting_conversations
 
 def spend_deadletter_step_settings():
     """Read the validated replay budgets from the ledger settings."""
-    retry_limit = int(config._cfg_get("ledger", "deadletter_retry_limit", LEDGER_DEADLETTER_RETRY_LIMIT))
-    if retry_limit <= 0:
-        raise ValueError("ledger.deadletter_retry_limit must be positive")
+    retry_limit = spend_deadletter_retry_limit()
     max_rows = int(config._cfg_get("ledger", "deadletter_drain_max_rows", config.LEDGER_DEADLETTER_DRAIN_MAX_ROWS))
     if max_rows <= 0:
         raise ValueError("ledger.deadletter_drain_max_rows must be positive")
@@ -291,30 +293,22 @@ def finalize_spend_deadletter_spools(staged_spools, committed, finalization_erro
             report["promoted"] += promoted
             if promotion_error:
                 retention_reasons.extend([promotion_error] * len(retained))
-            else:
-                retention_reasons = []
+        review_rows = []
+        if committed and spool_durability(retry_path):
+            retry_limit, _, _ = spend_deadletter_step_settings()
+            review_rows, retained = partition_spend_deadletter_review_rows(retry_path, retained, retry_limit)
         retained = [line for _, line in retained]
         if retained:
             journal_changed_spend_deadletter_retention(
                 append_spend_deadletter_outcome_event, retry_path, retained,
                 {repr(finalization_error): len(retained)} if not committed else
                 dict(Counter(retention_reasons)))
-        report["retained"] += len(retained)
+        report["retained"] += len(retained) + len(review_rows)
         for reason in retention_reasons:
             report["retained_reasons"][reason] = report["retained_reasons"].get(reason, 0) + 1
+        if review_rows:
+            append_reviewed_spend_deadletter_rows(retry_path, review_rows)
         replace_changed_spend_deadletter_spool(replace_spend_deadletter_spool, retry_path, retained, spool_lines)
-
-
-def decode_spend_deadletter_spool_line(line):
-    """Decode a complete spool line or name why it must be retained."""
-    try:
-        line.encode("utf-8")
-    except UnicodeEncodeError:
-        return None, "spool line is not valid UTF-8"
-    try:
-        return json.loads(line), None
-    except json.JSONDecodeError:
-        return None, "invalid JSON spool line"
 
 
 def build_spend_deadletter_event(payload, retry_path, line_number, line):

@@ -7,17 +7,48 @@ import time
 from pathlib import Path
 from decimal import Decimal
 
-from .ledger_deadletter_row_shapes import (
-    SPEND_DEADLETTER_LEGACY_CHARGE_FIELDS as SPEND_DEADLETTER_LEGACY_CHARGE_FIELDS,
-    spend_deadletter_row_shape_reason,
+from .ledger import (
+    LEDGER_DEADLETTER_OUTCOME_SUFFIX as LEDGER_DEADLETTER_OUTCOME_SUFFIX,
+    LEDGER_DEADLETTER_OUTCOME_PENDING_SUFFIX as LEDGER_DEADLETTER_OUTCOME_PENDING_SUFFIX,
+    LEDGER_DEADLETTER_OUTCOME_ARCHIVE_SUFFIX as LEDGER_DEADLETTER_OUTCOME_ARCHIVE_SUFFIX,
+    LEDGER_DEADLETTER_REVIEW_SUFFIX as LEDGER_DEADLETTER_REVIEW_SUFFIX,
+    LEDGER_DEADLETTER_OWNER_LOCK_NAME as LEDGER_DEADLETTER_OWNER_LOCK_NAME,
+    LEDGER_DEADLETTER_RETRY_LIMIT as LEDGER_DEADLETTER_RETRY_LIMIT,
+    spend_deadletter_retry_limit as spend_deadletter_retry_limit,
+    decode_spend_deadletter_spool_line as decode_spend_deadletter_spool_line,
+    spend_deadletter_base_path as spend_deadletter_base_path,
+    spend_deadletter_review_path as spend_deadletter_review_path,
+    spend_deadletter_review_source_id as spend_deadletter_review_source_id,
+    append_reviewed_spend_deadletter_rows as append_reviewed_spend_deadletter_rows,
+    partition_spend_deadletter_review_rows as partition_spend_deadletter_review_rows,
+    spend_deadletter_outcome_path as spend_deadletter_outcome_path,
+    spend_deadletter_review_timestamp_from_line as spend_deadletter_review_timestamp_from_line,
+    iter_spend_deadletter_review_timestamps as iter_spend_deadletter_review_timestamps,
+    spend_deadletter_review_health as spend_deadletter_review_health,
+    spend_deadletter_retention_reason as spend_deadletter_retention_reason,
 )
 
-LEDGER_DEADLETTER_OUTCOME_SUFFIX = ".outcomes.jsonl"
+from .ledger_deadletter_row_shapes import (
+    SPEND_DEADLETTER_LEGACY_CHARGE_FIELDS as SPEND_DEADLETTER_LEGACY_CHARGE_FIELDS,
+)
+
 LEDGER_DEADLETTER_ZERO_USD = Decimal("0")
 LEDGER_RETAINED_EVIDENCE_DIGEST_FIELD = "evidence_digest"
 LEDGER_OUTCOME_TAIL_CHUNK_BYTES = 4096
-LEDGER_DEADLETTER_OUTCOME_PENDING_SUFFIX = ".pending"
-LEDGER_DEADLETTER_OUTCOME_ARCHIVE_SUFFIX = ".gz"
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 
 
 def digest_spend_deadletter_retained_evidence(reason, retained_lines):
@@ -101,56 +132,12 @@ def spend_deadletter_outcome_reason_counts(record):
     return {reason: record.get("count", 0)} if reason else {}
 
 
-def spend_deadletter_outcome_path(retry_path):
-    """Name the live outcome journal beside its spool."""
-    return retry_path.with_name(retry_path.name + LEDGER_DEADLETTER_OUTCOME_SUFFIX)
 
 
-def spend_deadletter_review_timestamp_from_line(line, fallback):
-    """Return a writer-declared review gap's timestamp, if this line has one."""
-    # These keys identify declared diagnostic records, not guessed intent.
-    # An undecodable line remains in the queue but has no declared class.
-    try:
-        payload = json.loads(line)
-    except (ValueError, UnicodeError):
-        return None
-    if not isinstance(payload, dict) or not (payload.get("realtime_log_gap") or payload.get("batch_calls_gap")):
-        return None
-    recorded = payload.get("spooled_at")
-    return (recorded, False) if isinstance(recorded, (int, float)) else (fallback, True)
 
 
-def iter_spend_deadletter_review_timestamps(retry_path):
-    """Yield the time and provenance of every writer-declared review gap."""
-    retry_path = Path(retry_path)
-    if not retry_path.exists():
-        return
-    # Older gap records had no insertion time. Their spool mtime is a lower
-    # bound on age; the marker keeps that limitation visible to the caller.
-    # The scan streams lines so health memory does not grow with the queue.
-    fallback = retry_path.stat().st_mtime
-    with retry_path.open(encoding="utf-8", errors="surrogateescape") as spool:
-        for line in spool:
-            timestamp = spend_deadletter_review_timestamp_from_line(line, fallback)
-            if timestamp is not None:
-                yield timestamp
 
 
-def spend_deadletter_review_health(retry_paths):
-    """Count known human-review row classes without changing retry evidence."""
-    # The oldest age is computed from all diagnostic rows across all tiers.
-    # A missing timestamp is reported as an estimate, not silently asserted.
-    now = time.time()
-    count = 0
-    oldest = None
-    estimated = False
-    for retry_path in retry_paths:
-        for recorded, lower_bound in iter_spend_deadletter_review_timestamps(retry_path):
-            count += 1
-            estimated |= lower_bound
-            oldest = recorded if oldest is None else min(oldest, recorded)
-    return {"count": count, "oldest_age_s": max(0.0, now - oldest) if oldest is not None else 0.0,
-            "age_is_lower_bound": estimated}
 
 
 def rotate_spend_deadletter_outcome_if_full(retry_path, max_bytes):
@@ -199,10 +186,14 @@ def maintain_spend_deadletter_outcomes(retry_paths, max_bytes):
     # A fresh live journal may coexist with the pending one during recovery.
     if max_bytes <= 0:
         raise ValueError("ledger.deadletter_outcome_max_bytes must be positive")
-    for retry_path in retry_paths:
-        retry_path = Path(retry_path)
-        pending_path = rotate_spend_deadletter_outcome_if_full(retry_path, max_bytes)
-        archive_spend_deadletter_pending_outcome(retry_path, pending_path)
+    from .ledger_writer import config
+    with config.single_instance_lock(LEDGER_DEADLETTER_OWNER_LOCK_NAME) as owns_outcomes:
+        if not owns_outcomes:
+            return
+        for retry_path in retry_paths:
+            retry_path = Path(retry_path)
+            pending_path = rotate_spend_deadletter_outcome_if_full(retry_path, max_bytes)
+            archive_spend_deadletter_pending_outcome(retry_path, pending_path)
 
 
 def replace_changed_spend_deadletter_spool(replace_spool, retry_path, retained, original_lines):
@@ -211,18 +202,6 @@ def replace_changed_spend_deadletter_spool(replace_spool, retry_path, retained, 
         replace_spool(retry_path, retained)
 
 
-def spend_deadletter_retention_reason(payload, retry_limit):
-    """Name rows this reader will not replay; None means the row is replayable."""
-    shape_reason = spend_deadletter_row_shape_reason(payload)
-    if shape_reason:
-        return shape_reason
-    try:
-        attempts = int(payload.get("retry_attempts", 0))
-    except (TypeError, ValueError, OverflowError):
-        return "invalid retry_attempts in spool row"
-    if attempts >= retry_limit:
-        return "retry limit exhausted; evidence retained"
-    return None
 
 
 def summarize_spend_deadletter_outcome_amounts(evidence):

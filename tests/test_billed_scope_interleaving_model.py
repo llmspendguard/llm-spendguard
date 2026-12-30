@@ -738,7 +738,9 @@ def verify_billed_replay_rejects_invalid_payload():
             spool = Path(directory) / "events.jsonl"
             spool.write_text(bad + good)
             report = drain_spend_deadletter_events([spool])
-            assert report["committed"] == 1 and spool.read_text() == bad, report
+            review = spool.with_name(spool.name + ".review.jsonl")
+            assert report["committed"] == 1 and spool.read_text() == "", report
+            assert [json.loads(row)["row"] for row in review.read_text().splitlines()] == [bad]
     finally:
         try:
             manager.__exit__(None, None, None)

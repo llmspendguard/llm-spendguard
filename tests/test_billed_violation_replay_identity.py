@@ -13,6 +13,7 @@ align_test_startup_home(prefix=__name__)
 
 from spendguard import config
 from spendguard.store.money_ledger.ledger_deadletter import append_spend_deadletter_event, drain_spend_deadletter_events
+from spendguard.store.money_ledger.ledger import spend_deadletter_review_path
 from spendguard.store.money_ledger import ledger_wal_maintenance
 
 LEGACY_DDL_FIXTURE = Path(__file__).parent / "fixtures" / "ledger_v0_16_59_ddl.txt"
@@ -103,7 +104,10 @@ def check_billed_malformed_violation_replay_and_readers():
     spool.write_text("".join(invalid_lines) + json.dumps(envelope(valid)) + "\n")
     report = drain_spend_deadletter_events([spool])
     assert report["retained"] == len(invalid_lines) and report["committed"] == 1
-    assert spool.read_text() == "".join(invalid_lines)
+    assert spool.read_text() == ""
+    reviewed = [json.loads(line) for line in spend_deadletter_review_path(spool).read_text().splitlines()]
+    assert [item["row"] for item in reviewed] == invalid_lines
+    assert all(item["reason"] for item in reviewed)
     assert {**valid, "late": True} in config.read_billed_scope_violations(FIXTURE_SCOPE)
     with sqlite3.connect(config.db_path()) as connection:
         connection.executemany("INSERT INTO billed_violation_events (scope_label, detail, late) VALUES (?,?,?)",

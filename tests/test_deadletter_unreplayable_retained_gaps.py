@@ -36,6 +36,11 @@ RETAINED_GAP_FIXTURE_INVALID_JSON_ROW = '{invalid\n'
 RETAINED_GAP_FIXTURE_REALTIME_GAP_ROW = '{"realtime_log_gap": true}\n'
 
 
+def retained_gap_review_rows(spool):
+    review = spool.with_name(spool.name + ".review.jsonl")
+    return [json.loads(line)["row"] for line in review.read_text().splitlines()]
+
+
 def test_deadletter_unreplayable_shapes_are_named():
     home = Path(os.environ["DEADLETTER_GAP_TEST_HOME"]).resolve()
     assert Path(os.environ["SPENDGUARD_HOME"]).resolve() == home == Path(config.HOME).resolve()
@@ -56,7 +61,8 @@ def test_deadletter_unreplayable_shapes_are_named():
         first = drain_spend_deadletter_events([spool])
         assert first["errors"] == [], first
         assert first["committed"] == 2 and first["retained"] == 2
-        assert spool.read_bytes() == (unknown + incomplete).encode()
+        assert spool.read_bytes() == b""
+        assert retained_gap_review_rows(spool) == [unknown, incomplete]
         reasons = first["retained_reasons"]
         assert sum(reasons.values()) == 2
         assert any("provider" in reason and "future_writer" in reason for reason in reasons)
@@ -64,8 +70,8 @@ def test_deadletter_unreplayable_shapes_are_named():
         assert all("missing envelope fields: ;" not in reason for reason in reasons)
         second = drain_spend_deadletter_events([spool])
         assert second["errors"] == [] and second["committed"] == 0
-        assert second["retained"] == first["retained"] and second["retained_reasons"] == reasons
-        assert spool.read_bytes() == (unknown + incomplete).encode()
+        assert second["retained"] == 0 and second["retained_reasons"] == {}
+        assert retained_gap_review_rows(spool) == [unknown, incomplete]
         assert writes.call_count == 1
         assert billed_writes.call_count == 1
     ledger = SpendLedger()
@@ -89,7 +95,8 @@ def test_deadletter_format_and_existing_gap_reasons():
     spool.write_text("".join(rows))
     report = drain_spend_deadletter_events([spool])
     assert report["errors"] == [] and report["retained"] == len(rows)
-    assert spool.read_bytes() == "".join(rows).encode()
+    assert spool.read_bytes() == b""
+    assert retained_gap_review_rows(spool) == rows
     reasons = report["retained_reasons"]
     assert sum(reasons.values()) == len(rows)
     assert "invalid JSON spool line" in reasons
@@ -113,7 +120,7 @@ def test_deadletter_values_that_cannot_convert_exhaust_retries():
                        wraps=ledger_deadletter.build_spend_deadletter_event) as conversions):
         for attempt in range(1, limit + 1):
             report = drain_spend_deadletter_events([spool])
-            rows = spool.read_text().splitlines()
+            rows = (spool.read_text().splitlines() if attempt < limit else retained_gap_review_rows(spool))
             assert len(rows) == 1
             retained = json.loads(rows[0])
             assert retained["kind"] == bad["kind"]
@@ -124,9 +131,8 @@ def test_deadletter_values_that_cannot_convert_exhaust_retries():
             assert report["retained"] == 1
         conversion_count = conversions.call_count
         report = drain_spend_deadletter_events([spool])
-        assert report["errors"] == [] and report["committed"] == 0 and report["retained"] == 1
-        assert report["retained_reasons"] == {"retry limit exhausted; evidence retained": 1}
-        assert json.loads(spool.read_text())["retry_attempts"] == limit
+        assert report["errors"] == [] and report["committed"] == 0 and report["retained"] == 0
+        assert json.loads(retained_gap_review_rows(spool)[0])["retry_attempts"] == limit
         assert conversions.call_count == conversion_count
         assert writes.call_count == 1
 

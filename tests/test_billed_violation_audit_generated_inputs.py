@@ -358,7 +358,10 @@ def check_generated_billed_audit(seed_count):
         path.write_bytes(malformed + json.dumps(valid, ensure_ascii=True).encode("ascii") + b"\n")
         report = drain_spend_deadletter_events([path])
         assert report["retained"] == 3 and report["committed"] == 1, f"A3: {report}"
-        assert path.read_bytes() == malformed, "A3: malformed spool evidence lost"
+        review = path.with_name(path.name + ".review.jsonl")
+        assert path.read_bytes() == b"", "A3: review evidence kept the replay list busy"
+        assert [json.loads(row)["row"] for row in review.read_text().splitlines()] == malformed.decode(
+            "utf-8", errors="surrogateescape").splitlines(keepends=True)
         path.unlink()
     assert AUDIT_CATEGORY_NAMES <= coverage.keys(), AUDIT_CATEGORY_NAMES - coverage.keys()
     print(f"generated audit: PASS seeds={seed_count} categories={dict(sorted(coverage.items()))}")
