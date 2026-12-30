@@ -113,9 +113,9 @@ def remember_failed_spend_deadletter_lines(failed_lines, retained, attempted_num
     failed_lines.update(line for number, line in retained if number in attempted_numbers)
 
 
-def spend_deadletter_step_is_over(progressed_rows, step_started, step_work_s):
+def spend_deadletter_step_is_over(progressed_rows, rows_started, rows_work_s):
     """End a step after its work time, but never before it moved one row forward."""
-    return progressed_rows and time.monotonic() - step_started >= step_work_s
+    return progressed_rows and time.monotonic() - rows_started >= rows_work_s
 
 
 def spend_deadletter_step_settings():
@@ -183,6 +183,10 @@ def stage_and_commit_spend_deadletters(paths, spool_locks, failed_lines):
             rollback_lines = list(spool_lines)
             last_lease_index, later_side_conversations = locate_last_spooled_lease_intents(
                 retry_path, spool_lines)
+            # Every step reads the whole list again. Rows get at least as long as that reading took;
+            # else a slow machine moves one row per reading and a long list never ends.
+            rows_started = time.monotonic()
+            rows_work_s = max(step_work_s, rows_started - step_started)
             waiting_conversations = set()
             attempted_rows = 0
             finished_rows = 0
@@ -191,7 +195,7 @@ def stage_and_commit_spend_deadletters(paths, spool_locks, failed_lines):
             # An attempted row consumes the per-pass budget. Review-only rows
             # are retained but cannot starve later replayable money entries.
             for line_number, line in enumerate(spool_lines):
-                if spend_deadletter_step_is_over(attempted_rows + finished_rows, step_started, step_work_s):
+                if spend_deadletter_step_is_over(attempted_rows + finished_rows, rows_started, rows_work_s):
                     untouched = spool_lines[line_number:]
                     retained.extend(enumerate(untouched, start=line_number))
                     retention_reasons.extend([LEDGER_DEADLETTER_UNTOUCHED_REASON] * len(untouched))

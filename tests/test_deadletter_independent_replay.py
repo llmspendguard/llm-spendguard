@@ -3,7 +3,9 @@ import json
 import os
 import sys
 import tempfile
+import time
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from _pytest_fixture_bridge import align_test_startup_home
@@ -15,12 +17,13 @@ if not os.environ.get("INDEPENDENT_REPLAY_TEST_HOME"):
     os.execv(sys.executable, [sys.executable, *sys.argv])
 align_test_startup_home(prefix=__name__)
 
+from spendguard.store.configuration import config
 from spendguard.store.money_ledger.ledger import SpendLedger
 from spendguard.store.money_ledger.ledger_deadletter import drain_spend_deadletter_events
 from spendguard.store.money_ledger import ledger_deadletter
 from spendguard.store.money_ledger.ledger_writer import append_spend_deadletter_event
 from spendguard.manage import token_operations
-from _deadletter_test_limits import ONE_ROW_STEP_WORK_S, use_unhurried_ledger_writes
+from _deadletter_test_limits import one_row_deadletter_steps, use_unhurried_ledger_writes
 
 use_unhurried_ledger_writes()
 
@@ -32,6 +35,8 @@ INDEPENDENT_REPLAY_LEASE_TEMPLATE = {"action": "settle", "worker_pid": 1, "worke
 INDEPENDENT_REPLAY_LARGE_ROW_COUNT = 34000
 INDEPENDENT_REPLAY_SHORT_STEP_REVIEW_COUNT = 20
 INDEPENDENT_REPLAY_OUTCOME_MAX_BYTES = 1024
+INDEPENDENT_REPLAY_SLOW_READ_S = 1.0
+INDEPENDENT_REPLAY_CLOCK_TICK_S = 0.001
 
 
 def independent_replay_lease(conversation, action="settle"):
@@ -168,16 +173,12 @@ def test_independent_replay_reaches_a_lease_behind_reviews_in_one_row_steps():
     append_spend_deadletter_event(spool, independent_replay_lease("behind-short-steps"))
     applied = []
     with patch.object(token_operations, "apply_codex_session_lease_event",
-                      side_effect=independent_replay_mock_apply_into(applied)), independent_replay_one_row_steps():
+                      side_effect=independent_replay_mock_apply_into(applied)), one_row_deadletter_steps():
         report = drain_spend_deadletter_events([spool])
     assert [event["thread_id"] for event in applied] == ["behind-short-steps"]
     assert report["committed"] == 1 and report["retained"] == INDEPENDENT_REPLAY_SHORT_STEP_REVIEW_COUNT, report
     assert spool.read_bytes() == b""
     assert len(independent_replay_review_rows(spool)) == INDEPENDENT_REPLAY_SHORT_STEP_REVIEW_COUNT
-
-
-def independent_replay_one_row_steps():
-    return patch.object(ledger_deadletter.config, "LEDGER_DEADLETTER_STEP_WORK_S", ONE_ROW_STEP_WORK_S)
 
 
 def independent_replay_failing_apply_into(seen, failing):
@@ -206,7 +207,7 @@ def test_independent_replay_tries_a_failing_entry_once_per_catchup_in_one_row_st
     applied = []
     with patch.object(token_operations, "apply_codex_session_lease_event",
                       side_effect=independent_replay_failing_apply_into(applied, failing)), \
-            independent_replay_one_row_steps():
+            one_row_deadletter_steps():
         report = drain_spend_deadletter_events([spool])
         assert failing == {"fails-1": 1, "fails-2": 1}
         assert [event["thread_id"] for event in applied] == ["works-1", "works-2"]
@@ -237,10 +238,41 @@ def test_independent_replay_ends_when_review_rows_cannot_leave_a_temporary_list(
                   return_value=False), \
             patch.object(ledger_deadletter, "lock_durable_promotion_targets", return_value=((), ())), \
             patch.object(ledger_deadletter, "stage_and_commit_spend_deadletters", side_effect=counted_stage), \
-            independent_replay_one_row_steps():
+            one_row_deadletter_steps():
         drain_spend_deadletter_events([spool])
     assert [event["thread_id"] for event in applied] == ["behind-temporary-reviews"]
     assert [json.loads(line) for line in spool.read_text().splitlines()] == [INDEPENDENT_REPLAY_GAP] * 2
+
+
+class SlowSpoolReadClock:
+    """A clock on which reading the list takes far longer than the work time of one step."""
+
+    def __init__(self):
+        self.now = 0.0
+
+    def monotonic(self):
+        self.now += INDEPENDENT_REPLAY_CLOCK_TICK_S
+        return self.now
+
+    def slow_read(self, spool, original_read=ledger_deadletter.read_spend_deadletter_lines):
+        self.now += INDEPENDENT_REPLAY_SLOW_READ_S
+        return original_read(spool)
+
+
+def test_independent_replay_slow_list_reads_do_not_cut_a_step_to_one_row():
+    spool = INDEPENDENT_REPLAY_HOME / "slow-reads.jsonl"
+    for index in range(INDEPENDENT_REPLAY_SHORT_STEP_REVIEW_COUNT):
+        append_spend_deadletter_event(spool, independent_replay_lease(f"slow-read-{index}"))
+    clock = SlowSpoolReadClock()
+    applied = []
+    assert INDEPENDENT_REPLAY_SLOW_READ_S > config.LEDGER_DEADLETTER_STEP_WORK_S
+    with patch.object(token_operations, "apply_codex_session_lease_event",
+                      side_effect=independent_replay_mock_apply_into(applied)), \
+            patch.object(ledger_deadletter, "time", SimpleNamespace(**{**vars(time), "monotonic": clock.monotonic})), \
+            patch.object(ledger_deadletter, "read_spend_deadletter_lines", side_effect=clock.slow_read) as reads:
+        report = drain_spend_deadletter_events([spool])
+    assert report["committed"] == len(applied) == INDEPENDENT_REPLAY_SHORT_STEP_REVIEW_COUNT, report
+    assert reads.call_count == 1, f"the whole list was read {reads.call_count} times for {len(applied)} rows"
 
 
 if __name__ == "__main__":
