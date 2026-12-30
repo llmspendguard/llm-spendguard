@@ -61,7 +61,8 @@ def nonempty_spend_deadletter_retry_paths(candidates):
     """Read only queues with replay work for the next background pass."""
     # A zero-byte queue has no replay work, though its outcome journal may
     # still require a maintenance pass.
-    return tuple(path for path in candidates if path.exists() and path.stat().st_size)
+    return tuple(path for path in candidates if (path.exists() and path.stat().st_size)
+                 or config.ordered_atomic_sidecar_paths(path, config.LEDGER_DEADLETTER_SIDE_SUFFIX))
 
 
 def service_mcp_spend_deadletters():

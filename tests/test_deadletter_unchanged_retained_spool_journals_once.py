@@ -146,11 +146,13 @@ def test_deadletter_lease_failure_retains_later_records(tmp_path):
                side_effect=RuntimeError("lease unavailable"), create=True) as apply_lease:
         report = drain_spend_deadletter_events([spool])
     assert report["errors"] and report["committed"] == 0
-    apply_lease.assert_called_once_with(first["codex_session_lease"])
+    assert apply_lease.call_count == 1
+    assert apply_lease.call_args.args[0] == second["codex_session_lease"]
+    assert report["superseded"] == 1
     retained = [json.loads(line) for line in spool.read_text().splitlines()]
-    assert retained[0]["codex_session_lease"] == first["codex_session_lease"]
+    assert len(retained) == 1
+    assert retained[0]["codex_session_lease"] == second["codex_session_lease"]
     assert retained[0]["retry_attempts"] == 1
-    assert retained[1] == second
 
 
 def test_deadletter_unreadable_predecessor_allows_independent_lease_replay(tmp_path):
@@ -162,7 +164,8 @@ def test_deadletter_unreadable_predecessor_allows_independent_lease_replay(tmp_p
         report = drain_spend_deadletter_events([spool])
         assert report["retained"] == 1 and report["committed"] == 1
         assert spool.read_bytes() == DEADLETTER_ONCE_PARTIAL + b"\n"
-        apply_lease.assert_called_once_with(lease["codex_session_lease"])
+        assert apply_lease.call_count == 1
+        assert apply_lease.call_args.args[0] == lease["codex_session_lease"]
 
 
 if __name__ == "__main__":

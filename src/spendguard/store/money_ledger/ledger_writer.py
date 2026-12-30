@@ -17,8 +17,8 @@ import pathlib
 import fcntl
 import time
 import itertools
-import json
 import sqlite3
+from functools import partial
 from concurrent.futures import Future, InvalidStateError, TimeoutError as FutureTimeoutError
 
 from ... import config
@@ -38,52 +38,60 @@ SQLITE_PRIMARY_ERROR_MASK = 0xff
 
 LEDGER_DEADLETTER_LOCK_SUFFIX = ".lock"
 LEDGER_DEADLETTER_DIRECTORY_MODE = 0o700
+LEDGER_DEADLETTER_SIDE_SUFFIX = config.LEDGER_DEADLETTER_SIDE_SUFFIX
+LEDGER_DEADLETTER_SIDE_COORD_SUFFIX = ".admission.lock"
+LEDGER_DEADLETTER_SIDE_SEQUENCE_WIDTH = 20
+LEDGER_DEADLETTER_LIVE_POLL_S = 0.005
+
+# Admission serializes the choice between the main spool and sidecars. Once a
+# sidecar exists, later live rows follow it so a conversation's intents keep
+# their order even while replay holds the main spool lock. The coordinator is
+# held only during this choice and the durable publish, never for replay.
 
 
-@contextlib.contextmanager
 def locked_spend_deadletter_path(path):
-    retry_path = pathlib.Path(path)
-    retry_path.parent.mkdir(mode=LEDGER_DEADLETTER_DIRECTORY_MODE, parents=True, exist_ok=True)
-    with open(str(retry_path) + LEDGER_DEADLETTER_LOCK_SUFFIX, "a") as lock_handle:
-        from spendguard.store.spend_search.ledger_read_accessors import resolve_current_ledger_request_scope as current_ledger_request_scope
-        scope = current_ledger_request_scope()
-        if scope is None:
-            fcntl.flock(lock_handle.fileno(), fcntl.LOCK_EX)
-        else:
-            while True:
-                require_ledger_writer_request_live()
-                try:
-                    fcntl.flock(lock_handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-                    break
-                except BlockingIOError:
-                    time.sleep(max(0, scope.deadline_at - time.monotonic())
-                               / LEDGER_WRITER_DEADLINE_POLL_DIVISOR)
-        try:
-            require_ledger_writer_request_live()
-            yield retry_path
-        finally:
-            fcntl.flock(lock_handle.fileno(), fcntl.LOCK_UN)
+    from spendguard.store.spend_search.ledger_read_accessors import resolve_current_ledger_request_scope
+    return config.locked_file_path_until_request_deadline(
+        path, lock_suffix=LEDGER_DEADLETTER_LOCK_SUFFIX,
+        directory_mode=LEDGER_DEADLETTER_DIRECTORY_MODE,
+        request_scope=resolve_current_ledger_request_scope,
+        require_live=require_ledger_writer_request_live,
+        poll_divisor=LEDGER_WRITER_DEADLINE_POLL_DIVISOR)
 
 
-def append_spend_deadletter_event(path, payload):
+spend_deadletter_side_paths = partial(config.ordered_atomic_sidecar_paths, side_suffix=LEDGER_DEADLETTER_SIDE_SUFFIX)
+
+
+def locked_live_spend_deadletter_admission(path):
+    """Reserve the next live append; give up the main lock after a bounded wait."""
+    wait_s = float(config._cfg_get(
+        "ledger", "deadletter_live_lock_wait_s", config.LEDGER_DEADLETTER_LIVE_LOCK_WAIT_S))
+    if not 0 < wait_s < float("inf"):
+        raise ValueError("ledger.deadletter_live_lock_wait_s must be positive and finite")
+    return config.bounded_file_admission(
+        path, coordinator_suffix=LEDGER_DEADLETTER_SIDE_COORD_SUFFIX,
+        main_lock_suffix=LEDGER_DEADLETTER_LOCK_SUFFIX, wait_s=wait_s,
+        poll_s=LEDGER_DEADLETTER_LIVE_POLL_S, sidecar_paths=spend_deadletter_side_paths,
+        directory_mode=LEDGER_DEADLETTER_DIRECTORY_MODE)
+
+
+def append_spend_deadletter_event(path, payload, *, apply_if_unqueued=None, allow_side=True):
     """Return only after the complete retry evidence is durably written."""
     from spendguard.store.spend_search.ledger_read_accessors import resolve_ledger_evidence_persistence_scope as ledger_evidence_persistence_scope
-    with ledger_evidence_persistence_scope(), locked_spend_deadletter_path(path) as retry_path:
+    admission = locked_live_spend_deadletter_admission if allow_side else locked_spend_deadletter_path
+    with ledger_evidence_persistence_scope(), admission(path) as retry_path:
+        if retry_path is None:
+            return config.publish_atomic_json_sidecar(
+                path, payload, side_suffix=LEDGER_DEADLETTER_SIDE_SUFFIX,
+                sequence_width=LEDGER_DEADLETTER_SIDE_SEQUENCE_WIDTH,
+                sidecar_paths=spend_deadletter_side_paths)
+        if allow_side and apply_if_unqueued is not None and apply_if_unqueued(retry_path):
+            return retry_path
         append_locked_spend_deadletter_event(retry_path, payload)
+        return retry_path
 
 
-def append_locked_spend_deadletter_event(retry_path, payload):
-    """Durably append while the caller holds the retry path's lock."""
-    with open(retry_path, "a+b") as spool:
-        spool.seek(0, os.SEEK_END)
-        if spool.tell():
-            spool.seek(-1, os.SEEK_END)
-            if spool.read(1) != b"\n":
-                # Keep a torn record as evidence without joining it to the next one.
-                spool.write(b"\n")
-        spool.write((json.dumps(payload) + "\n").encode("utf-8"))
-        spool.flush()
-        os.fsync(spool.fileno())
+append_locked_spend_deadletter_event = config.append_complete_jsonl_record
 
 
 

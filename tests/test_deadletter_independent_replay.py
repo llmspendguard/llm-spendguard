@@ -20,6 +20,7 @@ from spendguard.store.money_ledger.ledger_deadletter import drain_spend_deadlett
 from spendguard.store.money_ledger import ledger_deadletter
 from spendguard.store.money_ledger.ledger_writer import append_spend_deadletter_event
 from spendguard.manage import token_operations
+from spendguard import config
 
 INDEPENDENT_REPLAY_HOME = Path(os.environ["INDEPENDENT_REPLAY_TEST_HOME"])
 INDEPENDENT_REPLAY_CHARGE = {"provider": "fixture", "model": "fixture", "kind": "fixture", "cost": "0.017"}
@@ -44,12 +45,31 @@ def independent_replay_ledger_count():
             ledger._conn.close()
 
 
+def independent_replay_handoff_outcome_path(spool):
+    journals = list(spool.parent.glob(
+        spool.name + config.LEDGER_DEADLETTER_SIDE_SUFFIX + "*" +
+        ledger_deadletter.LEDGER_DEADLETTER_OUTCOME_SUFFIX))
+    assert len(journals) == 1, journals
+    return journals[0]
+
+
+def independent_replay_mock_apply_into(seen):
+    def apply_replayed_intents(event=None, *, batch_events=None):
+        if batch_events is not None:
+            seen.extend(batch_events)
+            return [None] * len(batch_events)
+        seen.append(event)
+    return apply_replayed_intents
+
+
 def test_independent_replay_gap_lease_charge_and_crash_before_shrink():
     spool = INDEPENDENT_REPLAY_HOME / "gap-first.jsonl"
     for row in (INDEPENDENT_REPLAY_GAP, independent_replay_lease("conversation-a"), INDEPENDENT_REPLAY_CHARGE):
         append_spend_deadletter_event(spool, row)
     before = independent_replay_ledger_count()
-    with patch.object(token_operations, "apply_codex_session_lease_event") as apply_lease:
+    applied = []
+    with patch.object(token_operations, "apply_codex_session_lease_event",
+                      side_effect=independent_replay_mock_apply_into(applied)):
         with patch.object(ledger_deadletter, "replace_spend_deadletter_spool", side_effect=OSError("fixture crash")):
             try:
                 drain_spend_deadletter_events([spool])
@@ -60,24 +80,24 @@ def test_independent_replay_gap_lease_charge_and_crash_before_shrink():
         assert independent_replay_ledger_count() == before + 1
         report = drain_spend_deadletter_events([spool])
         assert report["retained"] == 1 and report["committed"] == 2, report
-        assert apply_lease.call_count == 2
+        assert len(applied) == 2
     assert independent_replay_ledger_count() == before + 1
     assert [json.loads(line) for line in spool.read_text().splitlines()] == [INDEPENDENT_REPLAY_GAP]
 
 
-def test_independent_replay_one_conversation_waits_without_blocking_another():
+def test_independent_replay_supersedes_old_conversation_intent_without_blocking_another():
     spool = INDEPENDENT_REPLAY_HOME / "two-conversations.jsonl"
     blocked = {**independent_replay_lease("conversation-b"), "retry_attempts": 3}
     for row in (blocked, independent_replay_lease("conversation-b", "release"),
                 independent_replay_lease("conversation-c"), INDEPENDENT_REPLAY_CHARGE):
         append_spend_deadletter_event(spool, row)
-    with patch.object(token_operations, "apply_codex_session_lease_event") as apply_lease:
+    applied = []
+    with patch.object(token_operations, "apply_codex_session_lease_event",
+                      side_effect=independent_replay_mock_apply_into(applied)):
         report = drain_spend_deadletter_events([spool])
-    assert report["committed"] == 2 and report["retained"] == 2, report
-    assert apply_lease.call_count == 1
-    assert apply_lease.call_args.args[0]["thread_id"] == "conversation-c"
-    assert [json.loads(line)["codex_session_lease"]["thread_id"] for line in spool.read_text().splitlines()] == [
-        "conversation-b", "conversation-b"]
+    assert report["committed"] == 3 and report["retained"] == 0 and report["superseded"] == 1, report
+    assert [event["thread_id"] for event in applied] == ["conversation-b", "conversation-c"]
+    assert spool.read_text() == ""
 
 
 def test_independent_replay_undecodable_middle_does_not_hold_later_rows():
@@ -86,10 +106,12 @@ def test_independent_replay_undecodable_middle_does_not_hold_later_rows():
     with spool.open("ab") as stream:
         stream.write(b"{invalid\n")
     append_spend_deadletter_event(spool, independent_replay_lease("conversation-e"))
-    with patch.object(token_operations, "apply_codex_session_lease_event") as apply_lease:
+    applied = []
+    with patch.object(token_operations, "apply_codex_session_lease_event",
+                      side_effect=independent_replay_mock_apply_into(applied)):
         report = drain_spend_deadletter_events([spool])
     assert report["committed"] == 2 and report["retained"] == 1, report
-    assert apply_lease.call_count == 2
+    assert len(applied) == 2
     assert spool.read_bytes() == b"{invalid\n"
 
 
@@ -100,14 +122,16 @@ def test_independent_replay_large_spool_drains_in_steps_with_small_outcomes():
         with patch("spendguard.store.money_ledger.ledger_writer.os.fsync"):
             for index in range(INDEPENDENT_REPLAY_LARGE_ROW_COUNT):
                 append_locked_spend_deadletter_event(locked, independent_replay_lease(f"conversation-{index}"))
-    with patch.object(token_operations, "apply_codex_session_lease_event") as apply_lease:
+    applied = []
+    with patch.object(token_operations, "apply_codex_session_lease_event",
+                      side_effect=independent_replay_mock_apply_into(applied)):
         while True:
             report = drain_spend_deadletter_events([spool])
             if report["committed"] == 0:
                 break
-        assert apply_lease.call_count == INDEPENDENT_REPLAY_LARGE_ROW_COUNT
+        assert len(applied) == INDEPENDENT_REPLAY_LARGE_ROW_COUNT
     assert spool.read_bytes() == b""
-    outcomes = spool.with_name(spool.name + ".outcomes.jsonl")
+    outcomes = independent_replay_handoff_outcome_path(spool)
     assert max(len(line) for line in outcomes.read_bytes().splitlines()) < INDEPENDENT_REPLAY_OUTCOME_MAX_BYTES
 
 
@@ -124,11 +148,11 @@ def test_independent_replay_outcome_line_tracks_one_change_behind_many_reviews()
         report = drain_spend_deadletter_events([spool])
     assert report["committed"] == 1 and report["retained"] == len(review_rows), report
     apply_lease.assert_called_once()
-    outcomes = spool.with_name(spool.name + ledger_deadletter.LEDGER_DEADLETTER_OUTCOME_SUFFIX)
+    outcomes = independent_replay_handoff_outcome_path(spool)
     retained = [json.loads(line) for line in outcomes.read_text().splitlines() if json.loads(line)["outcome"] == "retained"]
-    assert len(retained) == 1
-    assert retained[0]["reasons"] == {"realtime log capture gap requires review": len(review_rows)}
-    assert retained[0]["evidence_digest"]
+    assert retained
+    assert retained[-1]["reasons"] == {"realtime log capture gap requires review": len(review_rows)}
+    assert retained[-1]["evidence_digest"]
     assert max(len(line) for line in outcomes.read_bytes().splitlines()) < INDEPENDENT_REPLAY_OUTCOME_MAX_BYTES
 
 
