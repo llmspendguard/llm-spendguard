@@ -200,20 +200,31 @@ class FanAdmissionClock:
     """Track each task's admission and execution deadlines separately."""
 
     def __init__(self, indices, *, admission_bound, execution_bound, monotonic, admission_deadline=None,
-                 admission_callback=None):
+                 admission_callback=None, start_on_worker=False):
         import threading
 
         self.monotonic = monotonic
-        self.started = monotonic()
+        self.started = None if start_on_worker else monotonic()
         self.admission_bound = admission_bound
         self.execution_bound = execution_bound
         self.admitted = dict.fromkeys(indices)
-        self.admission_deadline = (self.started + admission_bound if admission_deadline is None else admission_deadline)
+        self.admission_deadline = (self.started + admission_bound if admission_deadline is None and not start_on_worker
+                                   else admission_deadline)
         self._task_clocks = {index: TaskDeadlines(self.admission_deadline) for index in self.admitted}
         self.event = threading.Event()
         self.lock = threading.Lock()
         self._admission_in_progress = set()
         self.admission_callback = admission_callback
+
+    def begin_worker_admission(self):
+        """Start the admission budget when a submitted task obtains a worker."""
+        with self.lock:
+            if self.started is not None:
+                return
+            self.started = self.monotonic()
+            self.admission_deadline = self.started + self.admission_bound
+            self._task_clocks = {index: TaskDeadlines(self.admission_deadline) for index in self.admitted}
+        self.event.set()
 
     def record_fan_admission(self, index, execution_bound=None):
         with self.lock:
@@ -254,16 +265,20 @@ class FanAdmissionClock:
 
     def deadline(self, index):
         with self.lock:
+            if self.started is None:
+                return float("inf")
             state = self.admitted[index]
-        task_clock = self._task_clocks[index]
-        return (task_clock.admission_deadline if state is None or state is _FAN_ADMISSION_REFUSED
-                else task_clock.execution_deadline)
+            task_clock = self._task_clocks[index]
+            return (task_clock.admission_deadline if state is None or state is _FAN_ADMISSION_REFUSED
+                    else task_clock.execution_deadline)
 
     def admission_remaining(self):
         return max(0.0, self.admission_deadline - self.monotonic())
 
     def expired(self, index):
         with self.lock:
+            if self.started is None:
+                return None
             state = self.admitted[index]
             if state is _FAN_ADMISSION_REFUSED:
                 return "dispatch_saturated"

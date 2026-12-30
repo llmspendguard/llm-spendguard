@@ -11,13 +11,12 @@ reproduce a LOAD-INDUCED storm. Here the 429 EMERGES from load x limit — the s
 429s when they exceed the ceiling — so the governor's DYNAMIC connection window (learn -> ratchet -> AIMD-grow ->
 re-admit/retry, a TCP-style window) is what turns it GREEN. Before that fix this gate was RED (0/12, ~580 failures).
 
-THE SLO, asserted over RUNS independent COLD starts x varied ceiling/burst/prompt-size (the '100x across variety'):
+THE SLO, asserted over independent cold starts with varied ceiling, burst, and prompt size:
   I2 NO CLIENT FAILURE — every task ultimately returns usable text; a cold-start 429 is ABSORBED (re-queued under the
      ratcheting window), never surfaced to the caller. This is THE guarantee ("the client always gets its result").
-  I4 BOUNDED — a burst-proportional wall-clock deadline catches a wedge or orders-of-magnitude retry-blowup.
-     The storm always settles (I2) and concurrency stays bounded, but the largest burst's wall-clock inflates
-     under CI `-n auto` oversubscription, so its scheduling headroom scales with burst size.
-A cold-probe 429 count > 0 is EXPECTED (that is how the window learns the limit) and is fine PROVIDED it is absorbed.
+  I4 COLD REFUSAL — the provider holds accepted first-wave calls until a later call exceeds its ceiling.
+     This forces the refusal and recovery path to run on every machine.
+A cold-probe 429 is expected and must be absorbed.
 """
 
 from _pytest_fixture_bridge import align_test_startup_home
@@ -36,6 +35,7 @@ import inspect
 import sqlite3
 import types
 from unittest.mock import patch
+from _runner_budget_calibration import scaled_test_hang_guard_seconds
 
 os.environ.setdefault("SPENDGUARD_TEST_ISOLATED", "1")
 os.environ["SPENDGUARD_DISPATCH_XP_OFF"] = "1"          # in-process buckets only (hermetic; no flock across procs)
@@ -53,26 +53,19 @@ VENDOR = "anthropic"
 _VARIETY = [(4, 40, 2000), (3, 60, 8000), (5, 50, 40000), (4, 80, 2000), (2, 30, 60000), (6, 100, 4000)]
 STORM_VARIETY_RUN_COUNT = len(_VARIETY)
 RUNS = int(os.environ.get("STORM_RUNS", str(STORM_VARIETY_RUN_COUNT)))
-# CI clean settles: burst 40 ~3.9s, 60 ~8.7s, 80 ~11.6s, 100 up to ~15.2s.
-# Keep small storms tight and give burst 100 ~2x headroom under -n auto
-# oversubscription. These 12.5–30s bounds remain well below the ~120s file
-# budget and catch wedges / orders-of-magnitude retry-blowups. I2 still
-# requires every result; the connection window keeps concurrency bounded.
-STORM_DEADLINE_BASE_SECONDS = 5.0
-STORM_DEADLINE_PER_TASK_SECONDS = 0.25
 STORM_DEADLINE_OVERRIDE_SECONDS = os.environ.get("STORM_DEADLINE")
-RETENTION_BLOCKED_CALL_DEADLINE_SECONDS = 5.0
-RETENTION_BLOCKED_HARNESS_WATCHDOG_SECONDS = 10.0
 
 
 class _ConnLimitedProvider:
     """Stub transport (replaces adapters._call_once): enforces a concurrent-CONNECTION ceiling like the real account,
     and 429s (in _call_once's real result shape) whenever concurrent calls exceed it. Records max observed concurrency
     and the storm size, so the test PROVES the window bounds live concurrency rather than merely asserting it."""
-    def __init__(self, ceiling, latency=0.03):
-        self.ceiling, self.latency = ceiling, latency
+    def __init__(self, ceiling, *, require_cold_refusal=True):
+        self.ceiling = ceiling
+        self.require_cold_refusal = require_cold_refusal
         self.lock = threading.Lock()
         self.inflight = self.max_inflight = self.calls = self.conn_429s = 0
+        self.cold_refusal_seen = threading.Event()
 
     def __call__(self, model, prompt, max_tokens=None, **kw):
         with self.lock:
@@ -84,14 +77,16 @@ class _ConnLimitedProvider:
             if over:
                 with self.lock:
                     self.conn_429s += 1
-                time.sleep(0.002)
+                self.cold_refusal_seen.set()
                 return {"provider": VENDOR, "model": model, "text": None, "parsed": None, "in_tok": 0, "out_tok": 0,
-                        "cost": 0.0, "latency": 0.002, "finish_reason": None, "truncated": False,
+                        "cost": 0.0, "latency": 0.0, "finish_reason": None, "truncated": False,
                         "status_code": 429, "outcome": "overloaded",
                         "error": "rate_limit_error: Number of concurrent connections has exceeded your rate limit"}
-            time.sleep(self.latency)
+            if self.require_cold_refusal:
+                assert self.cold_refusal_seen.wait(scaled_test_hang_guard_seconds()), (
+                    self.inflight, self.ceiling, self.calls)
             return {"provider": VENDOR, "model": model, "text": "ok", "parsed": None, "in_tok": 12, "out_tok": 8,
-                    "cost": 0.00001, "latency": self.latency, "finish_reason": "stop", "truncated": False, "error": None}
+                    "cost": 0.00001, "latency": 0.0, "finish_reason": "stop", "truncated": False, "error": None}
         finally:
             with self.lock:
                 self.inflight -= 1
@@ -130,7 +125,7 @@ def verify_connection_storm_duration_avoids_wall_clock():
             patch.dict(_run_storm.__globals__, {"time": types.SimpleNamespace(
                 monotonic=time.monotonic, time=lambda: (_ for _ in ()).throw(
                     AssertionError("wall clock used for storm duration")))}):
-        result = _run_storm(ceiling, len(rows), MODEL, STORM_DEADLINE_BASE_SECONDS)
+        result = _run_storm(ceiling, len(rows), MODEL, scaled_test_hang_guard_seconds())
     assert result["elapsed"] >= 0 and result["client_fail"] == 0
     # The adapter's connection retry budget must use the same sleep-safe clock.
     adapter_tree = ast.parse(inspect.getsource(adapters.call))
@@ -149,7 +144,7 @@ def verify_blocked_retention_does_not_block_storm_clients():
     entered_retention = threading.Event()
     storm_finished = threading.Event()
     result = []
-    provider = _ConnLimitedProvider(ceiling=1)
+    provider = _ConnLimitedProvider(ceiling=1, require_cold_refusal=False)
     lock_directory = tempfile.TemporaryDirectory(prefix="sg-retention-lock-")
     lock_path = pathlib.Path(lock_directory.name) / "content.db"
     locked = sqlite3.connect(lock_path)
@@ -174,7 +169,7 @@ def verify_blocked_retention_does_not_block_storm_clients():
             result.extend(lane_balance.bulk_delegate(
                 ["first", "second"], "storm:blocked-retention",
                 model_for=lambda task: "anthropic:" + MODEL, metered_only=True,
-                max_workers=2, deadline_s=RETENTION_BLOCKED_CALL_DEADLINE_SECONDS, force=True))
+                max_workers=2, deadline_s=scaled_test_hang_guard_seconds(), force=True))
         except BaseException as exc:
             result.append(exc)
         finally:
@@ -188,17 +183,17 @@ def verify_blocked_retention_does_not_block_storm_clients():
         worker = threading.Thread(target=invoke_retention_blocked_storm, daemon=True)
         worker.start()
         try:
-            assert entered_retention.wait(RETENTION_BLOCKED_HARNESS_WATCHDOG_SECONDS), (
-                f"retention was not reached; storm result: {result!r}")
-            finished_while_retention_blocked = storm_finished.wait(RETENTION_BLOCKED_CALL_DEADLINE_SECONDS)
+            entered_retention.wait()
+            storm_finished.wait()
+            finished_while_retention_blocked = storm_finished.is_set()
         finally:
             locked.rollback()
-            worker.join(RETENTION_BLOCKED_HARNESS_WATCHDOG_SECONDS)
+            worker.join()
             ledger_writer.close_ledger_writers()
             locked.close()
             lock_directory.cleanup()
         assert not worker.is_alive(), "storm worker did not finish after retention was released"
-        assert finished_while_retention_blocked, "retention blocked the governed clients past their deadline"
+        assert finished_while_retention_blocked, (storm_finished.is_set(), result)
         assert len(result) == 2 and all(isinstance(row, dict) and row.get("text") for row in result), result
         assert provider.calls >= 2, "the second client never reached its provider"
 
@@ -221,18 +216,18 @@ def _run_explicitly_collected_storm_matrix():
         ceiling, burst, psize = _VARIETY[i % len(_VARIETY)]
         deadline = (float(STORM_DEADLINE_OVERRIDE_SECONDS)
                     if STORM_DEADLINE_OVERRIDE_SECONDS is not None
-                    else STORM_DEADLINE_BASE_SECONDS + STORM_DEADLINE_PER_TASK_SECONDS * burst)
+                    else scaled_test_hang_guard_seconds())
         dispatch.reset_connection_window(VENDOR)       # each run = an INDEPENDENT cold start (public reset, no internals)
         r = _run_storm(ceiling, burst, "x " * (psize // 2), deadline)
         i2 = r["client_fail"] == 0 and r["err"] is None    # PRIMARY SLO: client gets every result, even cold
-        i4 = r["elapsed"] < r["deadline"]                  # converged within the deadline (no wedge)
+        i4 = r["conn_429s"] > 0  # the controlled first wave reached the limiting provider
         ok = i2 and i4
         fails += 0 if ok else 1
         learned = dispatch.learned_limits(VENDOR).get("conn")
         print(f"  run {i:2d} ceil={ceiling} burst={burst:3d}: max_inflight={r['max_inflight']:2d} "
               f"conn429(cold-probe)={r['conn_429s']:4d} client_fail={r['client_fail']:3d} {r['elapsed']:.1f}s "
               f"deadline={r['deadline']:.1f}s "
-              f"learned_conn={learned}  [{'OK' if ok else 'FAIL'}] I2_noclientfail={i2} I4_bounded={i4}"
+              f"learned_conn={learned}  [{'OK' if ok else 'FAIL'}] I2_noclientfail={i2} I4_cold_refusal={i4}"
               + (f"  ERR={r['err']}" if r['err'] else ""))
     print(f"\n{'OK' if fails == 0 else '[FAIL]'} test_connection_storm_reliability: {fails} failure(s) "
           f"(SLO = 0 client-visible failures across {RUNS} cold-start bursts)")

@@ -6,7 +6,7 @@ BULK_RESILIENCE_REFUSAL_CLASS = "resilience_refused"
 
 
 class BulkResilienceRefused(Exception):
-    """A large submission lacks both real chunks and a durable checkpoint."""
+    """A large submission lacks the durability required by its execution path."""
 
     reason_class = BULK_RESILIENCE_REFUSAL_CLASS
 
@@ -29,7 +29,7 @@ def _resilience_min_units(configured=None, default=1000):
 
 
 def require_resilient(n_units, *, chunked, checkpointed, force, where, chunk_size=None, min_units=None):
-    """Refuse a large indivisible run. Unknown shape fails closed; force is logged."""
+    """Refuse a large run without its required checkpoint. Unknown shape fails closed."""
     minimum = _resilience_min_units(configured=min_units)
     if force:
         if where != "lane":
@@ -47,18 +47,14 @@ def require_resilient(n_units, *, chunked, checkpointed, force, where, chunk_siz
         raise BulkResilienceRefused(
             f"REFUSED: resilience count unknown at {where}; pass force=True to override and own the risk.",
             n_units=n_units, threshold=minimum, chunked=chunked, checkpointed=checkpointed, where=where) from exc
-    if count < minimum or (chunked and checkpointed):
+    # Lane results are durable per settled task. Provider batches still settle as a unit.
+    if count < minimum or (checkpointed and (chunked or where == "lane")):
         return
     if where == "lane":
-        gaps = []
-        if not checkpointed:
-            gaps.append("no checkpoint — a crash or transient stall loses the whole run (pass checkpoint=<jsonl>)")
-        if not chunked:
-            gaps.append(f"not chunked — chunk_size={chunk_size} >= {count} units, so one bad unit or a "
-                        "momentary full-lane pass can wedge everything (lower chunk_size)")
+        gaps = ["no checkpoint — a crash or transient stall loses the whole run (pass checkpoint=<jsonl>)"]
         message = (f"REFUSED: {count} units (>= bulk.resilience_min_units={minimum}) as a single shot without "
                    "resilience — " + "; ".join(gaps) + ". This is the chunk-never-single-shot rule: a large job "
-                   "must checkpoint and chunk so a transient no-progress pass cannot kill it. Fix the above, or pass "
+                   "must checkpoint settled tasks so a transient no-progress pass cannot erase them. Fix the above, or pass "
                    "force=True to override and own the risk.")
     else:
         # The provider door sees REQUESTS per batch. Logical units packed into requests are upstream's concern.
