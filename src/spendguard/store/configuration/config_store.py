@@ -3,11 +3,16 @@ from __future__ import annotations
 
 import contextlib
 import datetime
+import errno
+import fcntl
+import json
 import math
 import os
 import pathlib as _pathlib
+import tempfile
 import threading
 import time
+import uuid
 from pathlib import Path
 
 from spendguard.store.configuration import new_fork_reset_ledger_state
@@ -40,6 +45,113 @@ def sync_published_directory(directory):
         os.fsync(directory_fd)
     finally:
         os.close(directory_fd)
+
+
+def ordered_atomic_sidecar_paths(path, side_suffix):
+    """List only published timestamp-and-UUID sidecars in admission order."""
+    source = Path(path)
+    published = []
+    for sidecar in source.parent.glob(source.name + side_suffix + "*"):
+        sequence, separator, identifier = sidecar.name.removeprefix(source.name + side_suffix).partition("-")
+        if not separator or not sequence.isdecimal() or len(identifier) != len(uuid.UUID(int=0).hex):
+            continue
+        try:
+            if uuid.UUID(hex=identifier).hex == identifier:
+                published.append(sidecar)
+        except ValueError:
+            continue
+    return sorted(published)
+
+
+@contextlib.contextmanager
+def bounded_file_admission(path, *, coordinator_suffix, main_lock_suffix, wait_s, poll_s,
+                           sidecar_paths, directory_mode):
+    """Admit a writer to the main file briefly or direct it to a sidecar."""
+    source = Path(path)
+    source.parent.mkdir(mode=directory_mode, parents=True, exist_ok=True)
+    with open(str(source) + coordinator_suffix, "a") as coordinator:
+        fcntl.flock(coordinator.fileno(), fcntl.LOCK_EX)
+        try:
+            if sidecar_paths(source):
+                yield None
+                return
+            with open(str(source) + main_lock_suffix, "a") as main_lock:
+                deadline = time.monotonic() + wait_s
+                while True:
+                    try:
+                        fcntl.flock(main_lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                        break
+                    except BlockingIOError:
+                        remaining = deadline - time.monotonic()
+                        if remaining <= 0:
+                            yield None
+                            return
+                        time.sleep(min(remaining, poll_s))
+                try:
+                    yield source
+                finally:
+                    fcntl.flock(main_lock.fileno(), fcntl.LOCK_UN)
+        finally:
+            fcntl.flock(coordinator.fileno(), fcntl.LOCK_UN)
+
+
+def publish_atomic_json_sidecar(path, payload, *, side_suffix, sequence_width, sidecar_paths):
+    """Publish one durable JSON row while the caller owns admission."""
+    source = Path(path)
+    existing = sidecar_paths(source)
+    sequence = max(time.monotonic_ns(),
+                   int(existing[-1].name.rsplit(side_suffix, 1)[1].split("-", 1)[0]) + 1 if existing else 0)
+    sidecar = source.with_name(source.name + side_suffix + f"{sequence:0{sequence_width}d}-{uuid.uuid4().hex}")
+    descriptor, temporary = tempfile.mkstemp(dir=source.parent)
+    try:
+        with os.fdopen(descriptor, "wb") as stream:
+            stream.write((json.dumps(payload) + "\n").encode("utf-8"))
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temporary, sidecar)
+        sync_published_directory(source.parent)
+    finally:
+        if os.path.exists(temporary):
+            os.unlink(temporary)
+    return sidecar
+
+
+def append_complete_jsonl_record(path, payload):
+    """Durably append one JSON record without joining a prior torn line."""
+    with open(path, "a+b") as stream:
+        stream.seek(0, os.SEEK_END)
+        if stream.tell():
+            stream.seek(-1, os.SEEK_END)
+            if stream.read(1) != b"\n":
+                stream.write(b"\n")
+        stream.write((json.dumps(payload) + "\n").encode("utf-8"))
+        stream.flush()
+        os.fsync(stream.fileno())
+
+
+@contextlib.contextmanager
+def locked_file_path_until_request_deadline(path, *, lock_suffix, directory_mode,
+                                            request_scope, require_live, poll_divisor):
+    """Lock a file until its caller's deadline, checking liveness on each wait."""
+    source = Path(path)
+    source.parent.mkdir(mode=directory_mode, parents=True, exist_ok=True)
+    with open(str(source) + lock_suffix, "a") as lock_handle:
+        scope = request_scope()
+        if scope is None:
+            fcntl.flock(lock_handle.fileno(), fcntl.LOCK_EX)
+        else:
+            while True:
+                require_live()
+                try:
+                    fcntl.flock(lock_handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    break
+                except BlockingIOError:
+                    time.sleep(max(0, scope.deadline_at - time.monotonic()) / poll_divisor)
+        try:
+            require_live()
+            yield source
+        finally:
+            fcntl.flock(lock_handle.fileno(), fcntl.LOCK_UN)
 
 
 class SingleInstanceLockUnavailableError(RuntimeError):
@@ -941,7 +1053,7 @@ def lane_queue_db_path():
 
 
 @contextlib.contextmanager
-def single_instance_lock(name):
+def single_instance_lock(name, *, path=None, directory=False):
     """NON-BLOCKING cross-process single-instance (mutex / count-1 semaphore) guard, held for the `with` body.
 
     flock(LOCK_EX|LOCK_NB) on HOME/<name>.lock: the FIRST process into the body holds it and yields True (proceed);
@@ -952,24 +1064,29 @@ def single_instance_lock(name):
 
     This is the SSOT for process-singleton locking (e.g. `spendguard deploy`, whose two concurrent gate runs each
     spawn a full test suite and starve each other's CPU → the flaky-timeout failures). lane_queue's own
-    `_acquire_drain_lock` is the same mechanism specialised to the drain; this is the general, reusable form."""
+    `_acquire_drain_lock` is the same mechanism specialised to the drain; this is the general, reusable form.
+    An explicit path locks an existing file without creating it; directory=True opens an existing directory read-only."""
     try:
         import fcntl as _fcntl
     except ImportError as error:
         raise SingleInstanceLockUnavailableError("cross-process singleton locking requires fcntl.flock") from error
     try:
-        fd = os.open(str(HOME / f"{name}.lock"), os.O_CREAT | os.O_RDWR, 0o644)
+        lock_path = Path(path) if path is not None else HOME / f"{name}.lock"
+        flags = os.O_RDONLY if directory else (os.O_RDWR if path is not None else os.O_CREAT | os.O_RDWR)
+        fd = os.open(str(lock_path), flags, 0o644)
     except OSError as error:
         raise SingleInstanceLockUnavailableError(
-            f"cannot open singleton lockfile under configured spendguard home: {HOME}"
+            f"cannot open singleton lockfile: {lock_path}"
         ) from error
     try:
         _fcntl.flock(fd, _fcntl.LOCK_EX | _fcntl.LOCK_NB)
-    except OSError:
+    except OSError as error:
         try:
             os.close(fd)
         except OSError:
             pass
+        if path is not None and error.errno not in (errno.EAGAIN, errno.EACCES):
+            raise SingleInstanceLockUnavailableError(f"cannot lock singleton file: {lock_path}") from error
         yield False                                          # another instance holds it → caller must not start a 2nd
         return
     try:

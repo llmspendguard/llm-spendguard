@@ -19,7 +19,7 @@ from spendguard.store.money_ledger.ledger_deadletter import (
     LEDGER_DEADLETTER_OUTCOME_SUFFIX, append_spend_deadletter_event, drain_spend_deadletter_events,
 )
 from spendguard.store.money_ledger.ledger_deadletter_outcomes import (
-    LEDGER_RETAINED_EVIDENCE_DIGEST_FIELD, LEDGER_OUTCOME_TAIL_CHUNK_BYTES,
+    LEDGER_OUTCOME_TAIL_CHUNK_BYTES,
     read_spend_deadletter_outcome_tail,
 )
 
@@ -39,22 +39,28 @@ DEADLETTER_REPLAY_ROW = {"provider": "offline-replay-provider", "model": "offlin
                          "project": "offline-replay-project"}
 
 
+def deadletter_once_review_rows(spool):
+    review = spool.with_name(spool.name + ".review.jsonl")
+    return [json.loads(line)["row"] for line in review.read_text().splitlines()]
+
+
 def test_deadletter_unchanged_retained_spool_once_preserves_inode_and_bytes():
     spool = Path(os.environ["DEADLETTER_ONCE_TEST_HOME"]) / DEADLETTER_ONCE_SPOOL_NAME
     journal = spool.with_name(spool.name + LEDGER_DEADLETTER_OUTCOME_SUFFIX)
     spool.write_text("".join(DEADLETTER_ONCE_INITIAL_LINES))
-    original_bytes, original_inode = spool.read_bytes(), spool.stat().st_ino
+    original_bytes = spool.read_bytes()
     expected_reasons = None
     for _ in range(DEADLETTER_ONCE_DRAINS):
         report = drain_spend_deadletter_events(paths=[spool])
-        assert report["errors"] == [] and report["retained"] == len(DEADLETTER_ONCE_INITIAL_LINES)
+        assert report["errors"] == [] and report["retained"] == (
+            len(DEADLETTER_ONCE_INITIAL_LINES) if expected_reasons is None else 0)
         if expected_reasons is None:
             expected_reasons = report["retained_reasons"]
-        assert report["retained_reasons"] == expected_reasons
-        assert spool.read_bytes() == original_bytes
-    records = [json.loads(line) for line in journal.read_text().splitlines()]
-    assert sum(record["outcome"] == "retained" for record in records) == 1
-    assert spool.stat().st_ino == original_inode
+        assert report["retained_reasons"] == (expected_reasons if report["retained"] else {})
+        assert spool.read_bytes() == b""
+        assert deadletter_once_review_rows(spool) == DEADLETTER_ONCE_INITIAL_LINES
+    assert original_bytes == "".join(DEADLETTER_ONCE_INITIAL_LINES).encode()
+    assert not journal.exists()
 
 
 def test_deadletter_changed_retained_row_journals_once_more():
@@ -65,43 +71,43 @@ def test_deadletter_changed_retained_row_journals_once_more():
     spool.write_text("".join(DEADLETTER_ONCE_CHANGED_LINES))
     for _ in range(DEADLETTER_ONCE_DRAINS):
         report = drain_spend_deadletter_events(paths=[spool])
-        assert report["errors"] == [] and report["retained"] == len(DEADLETTER_ONCE_CHANGED_LINES)
-        assert report["retained_reasons"] == initial_report["retained_reasons"]
-        assert spool.read_text().splitlines(keepends=True) == DEADLETTER_ONCE_CHANGED_LINES
-    records = [json.loads(line) for line in journal.read_text().splitlines()]
-    retained = [record for record in records if record["outcome"] == "retained"]
-    assert len(retained) == 2
-    assert all(LEDGER_RETAINED_EVIDENCE_DIGEST_FIELD in record for record in retained)
+        assert report["errors"] == [] and report["retained"] in (0, len(DEADLETTER_ONCE_CHANGED_LINES))
+        assert spool.read_text() == ""
+    assert deadletter_once_review_rows(spool) == [*DEADLETTER_ONCE_INITIAL_LINES, *DEADLETTER_ONCE_CHANGED_LINES]
+    assert not journal.exists()
 
 
 def test_deadletter_missing_journal_is_recreated():
     spool = Path(os.environ["DEADLETTER_ONCE_TEST_HOME"]) / DEADLETTER_MISSING_JOURNAL_SPOOL_NAME
     journal = spool.with_name(spool.name + LEDGER_DEADLETTER_OUTCOME_SUFFIX)
-    spool.write_text("".join(DEADLETTER_ONCE_CHANGED_LINES))
+    spool.write_text("".join(DEADLETTER_ONCE_CHANGED_LINES) + json.dumps(DEADLETTER_REPLAY_ROW) + "\n")
     drain_spend_deadletter_events(paths=[spool])
     journal.unlink()
+    spool.write_text(json.dumps({**DEADLETTER_REPLAY_ROW, "intent": "another-replay"}) + "\n")
     drain_spend_deadletter_events(paths=[spool])
     assert len(journal.read_text().splitlines()) == 1
-    assert spool.read_text().splitlines(keepends=True) == DEADLETTER_ONCE_CHANGED_LINES
+    assert spool.read_text() == ""
+    assert deadletter_once_review_rows(spool) == DEADLETTER_ONCE_CHANGED_LINES
 
 
 def test_deadletter_damaged_tail_journals_then_stops():
     spool = Path(os.environ["DEADLETTER_ONCE_TEST_HOME"]) / DEADLETTER_DAMAGED_SPOOL_NAME
     journal = spool.with_name(spool.name + LEDGER_DEADLETTER_OUTCOME_SUFFIX)
-    spool.write_text("".join(DEADLETTER_ONCE_CHANGED_LINES))
+    spool.write_text("".join(DEADLETTER_ONCE_CHANGED_LINES) + json.dumps(DEADLETTER_REPLAY_ROW) + "\n")
     drain_spend_deadletter_events(paths=[spool])
     for damaged_tail in (DEADLETTER_ONCE_PARTIAL, DEADLETTER_ONCE_LEGACY):
         with journal.open("ab") as output:
             output.write(damaged_tail)
         before = journal.read_bytes()
+        spool.write_text(json.dumps({**DEADLETTER_REPLAY_ROW, "intent": repr(damaged_tail)}) + "\n")
         drain_spend_deadletter_events(paths=[spool])
         after = journal.read_bytes()
         assert after.startswith(before + b"\n" if damaged_tail == DEADLETTER_ONCE_PARTIAL else before)
         assert len(after) > len(before)
-        assert spool.read_text().splitlines(keepends=True) == DEADLETTER_ONCE_CHANGED_LINES
+        assert spool.read_text() == ""
         drain_spend_deadletter_events(paths=[spool])
         assert journal.read_bytes() == after
-        assert spool.read_text().splitlines(keepends=True) == DEADLETTER_ONCE_CHANGED_LINES
+        assert deadletter_once_review_rows(spool) == DEADLETTER_ONCE_CHANGED_LINES
 
 
 def test_deadletter_replay_journals_recovered_and_retained_rows():
@@ -110,10 +116,10 @@ def test_deadletter_replay_journals_recovered_and_retained_rows():
     spool.write_text(DEADLETTER_ONCE_INITIAL_LINES[0] + json.dumps(DEADLETTER_REPLAY_ROW) + "\n" + DEADLETTER_ONCE_INITIAL_LINES[1])
     report = drain_spend_deadletter_events(paths=[spool])
     assert report["errors"] == [] and report["committed"] == 1
-    assert spool.read_text().splitlines(keepends=True) == DEADLETTER_ONCE_INITIAL_LINES
+    assert spool.read_text() == ""
+    assert deadletter_once_review_rows(spool) == DEADLETTER_ONCE_INITIAL_LINES
     records = [json.loads(line) for line in journal.read_text().splitlines()]
     assert any(record["outcome"] == "recovered" and record["count"] == 1 for record in records)
-    assert any(record["outcome"] == "retained" and record["count"] == len(DEADLETTER_ONCE_INITIAL_LINES) for record in records)
 
 
 def test_deadletter_outcome_tail_chunk_boundaries():
@@ -138,32 +144,35 @@ def test_deadletter_append_separates_torn_tail(tmp_path):
 
 def test_deadletter_lease_failure_retains_later_records(tmp_path):
     spool = tmp_path / DEADLETTER_RECOVERED_SPOOL_NAME
-    first = {"codex_session_lease": {"action": "hold"}}
-    second = {"codex_session_lease": {"action": "settle"}}
+    first = {"codex_session_lease": {"action": "hold", "thread_id": "fixture-conversation"}}
+    second = {"codex_session_lease": {"action": "settle", "thread_id": "fixture-conversation"}}
     append_spend_deadletter_event(spool, first)
     append_spend_deadletter_event(spool, second)
     with patch("spendguard.manage.token_operations.apply_codex_session_lease_event",
                side_effect=RuntimeError("lease unavailable"), create=True) as apply_lease:
         report = drain_spend_deadletter_events([spool])
     assert report["errors"] and report["committed"] == 0
-    apply_lease.assert_called_once_with(first["codex_session_lease"])
-    assert [json.loads(line) for line in spool.read_text().splitlines()] == [first, second]
+    assert apply_lease.call_count == 1
+    assert apply_lease.call_args.args[0] == second["codex_session_lease"]
+    assert report["superseded"] == 1
+    retained = [json.loads(line) for line in spool.read_text().splitlines()]
+    assert len(retained) == 1
+    assert retained[0]["codex_session_lease"] == second["codex_session_lease"]
+    assert retained[0]["retry_attempts"] == 1
 
 
-def test_deadletter_unreadable_predecessor_blocks_lease_replay(tmp_path):
+def test_deadletter_unreadable_predecessor_allows_independent_lease_replay(tmp_path):
     spool = tmp_path / DEADLETTER_DAMAGED_SPOOL_NAME
     spool.write_bytes(DEADLETTER_ONCE_PARTIAL)
     lease = {"codex_session_lease": {"action": "hold"}}
     append_spend_deadletter_event(spool, lease)
-    original = spool.read_bytes()
     with patch("spendguard.manage.token_operations.apply_codex_session_lease_event", create=True) as apply_lease:
         report = drain_spend_deadletter_events([spool])
-        apply_lease.assert_not_called()
-        assert report["retained"] == 2
-        assert spool.read_bytes() == original
-        spool.write_text(json.dumps(lease) + "\n")
-        drain_spend_deadletter_events([spool])
-        apply_lease.assert_called_once_with(lease["codex_session_lease"])
+        assert report["retained"] == 1 and report["committed"] == 1
+        assert spool.read_bytes() == b""
+        assert deadletter_once_review_rows(spool) == [DEADLETTER_ONCE_PARTIAL.decode() + "\n"]
+        assert apply_lease.call_count == 1
+        assert apply_lease.call_args.args[0] == lease["codex_session_lease"]
 
 
 if __name__ == "__main__":

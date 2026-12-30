@@ -29,7 +29,7 @@ from pathlib import Path
 
 from ... import config
 from ...store.reference_data import AgentTurn, lane_spec
-from ...store.money_ledger import append_locked_spend_deadletter_event, locked_spend_deadletter_path
+from ...store.money_ledger import append_spend_deadletter_event, locked_spend_deadletter_path
 from ...store.spend_search import ledger_evidence_persistence_scope
 from .process_group_reaper import (observed_process_group_id, owned_process_group_alive,
                                    reap_process_group_bounded)
@@ -167,6 +167,8 @@ DELEGATE_JOB_EXECUTOR_LIVENESS_UNKNOWN_REASON = "executor-liveness-undetermined"
 DELEGATE_JOB_RESULT_UNRECOVERABLE_REASON = "executor-exited-before-complete-result-was-stored"
 DELEGATE_JOB_DEFAULT_BUSY_TIMEOUT_MS = 5000
 CODEX_LEASE_BUSY_TIMEOUT_MS = 0
+CODEX_LEASE_BATCH_SAVEPOINT = "codex_lease_replay_row"
+CODEX_LEASE_UNKNOWN_WORKER_BIRTH = 0.0
 DELEGATE_JOB_MILLISECONDS_PER_SECOND = 1000
 DELEGATE_JOB_DEFAULT_RETENTION_S = 604800
 DELEGATE_JOB_DEFAULT_STALENESS_MARGIN_S = 60
@@ -1381,28 +1383,79 @@ def apply_codex_session_lease_in_transaction(connection, event):
     elif event["action"] == "release":
         connection.execute("DELETE FROM delegate_codex_session_leases WHERE thread_id=? AND worker_pid=?", (thread_id, worker_pid))
     elif event["action"] == "settle":
-        connection.execute("UPDATE delegate_codex_session_leases SET active=0 WHERE thread_id=? AND worker_pid=?", (thread_id, worker_pid))
+        settled = connection.execute(
+            "UPDATE delegate_codex_session_leases SET active=0 WHERE thread_id=? AND worker_pid=?",
+            (thread_id, worker_pid))
+        if not settled.rowcount and not connection.execute(
+                "SELECT 1 FROM delegate_codex_session_leases WHERE thread_id=?", (thread_id,)).fetchone():
+            connection.execute("INSERT INTO delegate_codex_session_leases "
+                               "(thread_id,worker_pid,worker_birth,active,worker_psutil_version) "
+                               "VALUES(?,?,?,0,?)",
+                               (thread_id, worker_pid, event.get("worker_birth", CODEX_LEASE_UNKNOWN_WORKER_BIRTH),
+                                event.get("worker_version")))
     else:
         raise ValueError("unknown codex lease journal action")
 
 
 
-def apply_codex_session_lease_event(event, *, ensure_schema=True):
+def apply_codex_session_lease_event(event=None, *, ensure_schema=True, batch_events=None):
     """Apply one idempotent lease intent under the caller's spool exclusion."""
+    if batch_events is not None:
+        return apply_codex_session_lease_batch(batch_events)
     with _open_delegate_jobs_connection(busy_timeout_ms=CODEX_LEASE_BUSY_TIMEOUT_MS,
                                         ensure_schema=ensure_schema) as connection:
         connection.execute("BEGIN IMMEDIATE")
         apply_codex_session_lease_in_transaction(connection, event)
 
 
+def apply_codex_session_lease_batch(events):
+    """Apply independent intents in one transaction, isolating each failed row."""
+    failures = []
+    with _open_delegate_jobs_connection(busy_timeout_ms=CODEX_LEASE_BUSY_TIMEOUT_MS) as connection:
+        connection.execute("BEGIN IMMEDIATE")
+        for event in events:
+            connection.execute(f"SAVEPOINT {CODEX_LEASE_BATCH_SAVEPOINT}")
+            try:
+                apply_codex_session_lease_in_transaction(connection, event)
+            except Exception as error:
+                connection.execute(f"ROLLBACK TO SAVEPOINT {CODEX_LEASE_BATCH_SAVEPOINT}")
+                failures.append(error)
+            else:
+                failures.append(None)
+            finally:
+                connection.execute(f"RELEASE SAVEPOINT {CODEX_LEASE_BATCH_SAVEPOINT}")
+    return failures
+
+
+def pending_codex_lease_intent_for_thread(retry_path, thread_id):
+    """Only a queued intent for this conversation constrains its later intent."""
+    for pending_path in (retry_path, *config.ordered_atomic_sidecar_paths(
+            retry_path, config.LEDGER_DEADLETTER_SIDE_SUFFIX)):
+        try:
+            with pending_path.open(encoding="utf-8", errors="surrogateescape") as journal:
+                for line in journal:
+                    try:
+                        payload = json.loads(line)
+                    except (ValueError, UnicodeError):
+                        continue
+                    if isinstance(payload, dict):
+                        lease = payload.get("codex_session_lease")
+                        if isinstance(lease, dict) and lease.get("thread_id") == thread_id:
+                            return True
+        except FileNotFoundError:
+            # A completed sidecar can disappear after the replay commit.
+            continue
+    return False
+
+
 def record_codex_session_lease_intent(event):
     """Apply immediately when ordered; otherwise durably queue behind prior work."""
     path = codex_lease_retry_path()
-    with ledger_evidence_persistence_scope(), locked_spend_deadletter_path(path) as retry_path:
-        if not retry_path.exists() or not retry_path.stat().st_size:
+    def apply_ordered_lease_intent(retry_path):
+        if not pending_codex_lease_intent_for_thread(retry_path, event["thread_id"]):
             try:
                 apply_codex_session_lease_event(event, ensure_schema=False)
-                return
+                return True
             except CodexSessionReapingError:
                 raise
             except (Exception, config.LedgerConnectionLimitError):
@@ -1418,7 +1471,8 @@ def record_codex_session_lease_intent(event):
                 raise
             except (Exception, config.LedgerConnectionLimitError):
                 pass
-        append_locked_spend_deadletter_event(retry_path, {"codex_session_lease": event})
+        return False
+    append_spend_deadletter_event(path, {"codex_session_lease": event}, apply_if_unqueued=apply_ordered_lease_intent)
 
 
 def register_codex_session_lease(thread_id, worker_pid):
@@ -1432,6 +1486,7 @@ def register_codex_session_lease(thread_id, worker_pid):
         raise
     except Exception as error:
         config.warn_once(f"[spendguard] codex lease journal gap: {error}")
+        raise
 
 
 def settle_codex_session_lease(thread_id, worker_pid, *, release=False):
@@ -1441,13 +1496,12 @@ def settle_codex_session_lease(thread_id, worker_pid, *, release=False):
                                            "thread_id": thread_id, "worker_pid": worker_pid})
     except Exception as error:
         config.warn_once(f"[spendguard] codex lease journal gap: {error}")
+        raise
 
 
 def replay_codex_session_lease_journal():
     """Ask the ledger owner to drain the shared journal."""
     path = codex_lease_retry_path()
-    if not path.exists() or not path.stat().st_size:
-        return
     from spendguard.store.money_ledger import drain_spend_deadletter_events
     return drain_spend_deadletter_events([path])
 
@@ -1509,7 +1563,7 @@ def reap_terminal_codex_sessions(now=None, *, executable=None, owner_identity_st
             with ledger_evidence_persistence_scope(), locked_spend_deadletter_path(codex_lease_retry_path()) as journal_path:
                 with _open_delegate_jobs_connection() as connection:
                     connection.execute("BEGIN IMMEDIATE")
-                    if journal_path.exists() and journal_path.stat().st_size:
+                    if pending_codex_lease_intent_for_thread(journal_path, thread_id):
                         report["skipped"].append(job_id)
                         continue
                     if connection.execute("SELECT 1 FROM delegate_codex_session_reap_claims WHERE thread_id=?",

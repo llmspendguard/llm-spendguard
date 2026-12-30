@@ -20,6 +20,7 @@ from spendguard.ledger import SpendLedger
 from spendguard.ledger_deadletter import (append_spend_deadletter_event, drain_spend_deadletter_events,
                                          LEDGER_DEADLETTER_RETRY_LIMIT,
                                          LEDGER_DEADLETTER_OUTCOME_SUFFIX)
+from spendguard.store.money_ledger.ledger import spend_deadletter_review_path
 
 DEADLETTER_FIXTURE_COST = "0.017"
 DEADLETTER_FIXTURE_TOKEN_COUNT = 17
@@ -72,9 +73,12 @@ SpendLedger.record_event = reject_deadletter_retry_fixture
 append_spend_deadletter_event(spool_path, payload)
 retry_limit = int(config._cfg_get("ledger", "deadletter_retry_limit", LEDGER_DEADLETTER_RETRY_LIMIT))
 try:
-    for _ in range(retry_limit + 1):
+    for _ in range(retry_limit):
         assert drain_spend_deadletter_events([spool_path])["retained"] == 1
-    assert json.loads(spool_path.read_text())["retry_attempts"] == retry_limit
+    assert spool_path.read_text() == ""
+    reviewed = json.loads(spend_deadletter_review_path(spool_path).read_text())
+    assert json.loads(reviewed["row"])["retry_attempts"] == retry_limit
+    assert reviewed["reason"]
 finally:
     SpendLedger.record_event = original_record_event
 print("PASS: durable deadletters replay idempotently; failed writes retained with bounded retries")

@@ -227,6 +227,7 @@
         "CALL_IO_TIMESTAMP_UTC_MS_INDEX",
         "COST_PREDICTIONS_TIMESTAMP_UTC_MS_INDEX",
         "DECISIONS_TIMESTAMP_UTC_MS_INDEX",
+        "LEDGER_DEADLETTER_OUTCOME_PENDING_SUFFIX",
         "LEDGER_OCCURRED_AT_UTC_MS_COLUMN",
         "LEDGER_TIMESTAMP_UTC_MS_COLUMN",
         "LLM_USD_COLS",
@@ -241,6 +242,7 @@
         "ensure_ledger_utc_ms_column",
         "locked_spend_deadletter_path",
         "maintain_closed_day_rollups",
+        "maintain_spend_deadletter_outcomes",
         "read_closed_day_change_counter",
         "read_receipt_settlement_rollup",
         "read_receipt_settlement_rollup_by_project",
@@ -249,7 +251,9 @@
         "receipt_rollups_are_required",
         "reporting_rollup_open_day",
         "require_ready_receipt_rollups",
-        "run_ledger_write"
+        "run_ledger_write",
+        "spend_deadletter_outcome_path",
+        "spend_deadletter_review_health"
       ]
     },
     {

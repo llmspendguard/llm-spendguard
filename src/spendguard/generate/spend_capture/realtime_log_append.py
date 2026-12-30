@@ -4,6 +4,7 @@ import fcntl
 import json
 import os
 import sys
+import time
 
 REALTIME_TORN_LINE_SUFFIX = " [unterminated realtime record]\n"
 
@@ -32,10 +33,13 @@ def append_realtime_records(log_path, pending, report_gap):
 
 def spool_capture_gap_diagnostic(payload, admission_accessors):
     """Try diagnostic destinations in order, containing all spool failures."""
+    # The timestamp belongs to the durable marker, so health can report its
+    # actual waiting age after later queue rewrites change the file mtime.
+    recorded = {**payload, "spooled_at": time.time()}
     try:
         for candidate in admission_accessors.resolve_spend_event_retry_paths():
             try:
-                admission_accessors.resolve_append_admission_deadletter(candidate, payload)
+                admission_accessors.resolve_append_admission_deadletter(candidate, recorded)
                 return candidate
             except Exception:
                 continue

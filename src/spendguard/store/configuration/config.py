@@ -14,8 +14,20 @@ BULK_LANE_DEFAULT_TOKENS_PER_SECOND = 20.0
 BULK_LANE_DEADLINE_CEILING_S = 1800.0
 LANE_DEFAULT_TIMEOUT_S = 300       # wait for a direct executor call that states no timeout
 LEDGER_SPACE_INTERVAL_SECONDS_DEFAULT = 24.0 * 60.0 * 60.0
+LEDGER_DEADLETTER_DRAIN_MAX_ROWS = 1024
+LEDGER_DEADLETTER_STEP_WORK_S = 0.2
+LEDGER_DEADLETTER_LIVE_LOCK_WAIT_S = 0.1
+LEDGER_DEADLETTER_SIDE_SUFFIX = ".side."
+LEDGER_DEADLETTER_HANDOFF_SEQUENCE = 0
+LEDGER_DEADLETTER_OUTCOME_MAX_BYTES = 64 * 1024 * 1024
+LEDGER_DEADLETTER_RETRY_LIMIT = 3
 
 from spendguard.store.configuration.config_store import (  # absolute so runpy.run_path(config.__file__) can re-exec this module
+    ordered_atomic_sidecar_paths as ordered_atomic_sidecar_paths,
+    bounded_file_admission as bounded_file_admission,
+    publish_atomic_json_sidecar as publish_atomic_json_sidecar,
+    locked_file_path_until_request_deadline as locked_file_path_until_request_deadline,
+    append_complete_jsonl_record as append_complete_jsonl_record,
     DEFAULT_SPENDGUARD_HOME as DEFAULT_SPENDGUARD_HOME,
     HOME as HOME,
     FLAG as FLAG,

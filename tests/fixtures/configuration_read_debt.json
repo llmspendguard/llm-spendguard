@@ -707,14 +707,6 @@
     },
     {
       "section": "ledger",
-      "key": "deadletter_retry_limit",
-      "read_sites": 1,
-      "modules": [
-        "src/spendguard/store/money_ledger/ledger_deadletter.py"
-      ]
-    },
-    {
-      "section": "ledger",
       "key": "max_connections_per_process",
       "read_sites": 1,
       "modules": [

@@ -9,7 +9,6 @@ import sys
 import threading
 import time
 from unittest.mock import patch
-import pytest
 
 from _pytest_fixture_bridge import run_pytest_style
 from _runner_budget_calibration import measure_isolated_runner_budget_scale
@@ -17,7 +16,7 @@ from _runner_budget_calibration import measure_isolated_runner_budget_scale
 _, runner_budget_scale = measure_isolated_runner_budget_scale()
 
 
-from spendguard import budget, config, ledger, ledger_deadletter, ledger_read, ledger_writer
+from spendguard import budget, ledger, ledger_deadletter, ledger_read, ledger_writer
 
 DEADLETTER_EXPIRY_BUDGET_S = 0.05
 DEADLETTER_EXPIRY_WATCHDOG_MULTIPLIER = 300
@@ -133,21 +132,18 @@ def test_cancelled_charge_uses_emergency_spool_when_home_append_fails(tmp_path):
     assert json.loads(emergency_path.read_text())["event"]["usd"] == DEADLETTER_EXPIRY_EVENT_COST
 
 
-def test_recovery_lock_uses_own_budget_and_surfaces_exhaustion(tmp_path):
+def test_busy_recovery_lock_publishes_complete_side_evidence(tmp_path):
     retry_path = tmp_path / (__name__ + "-blocked.jsonl")
     with open(str(retry_path) + ledger_deadletter.LEDGER_DEADLETTER_LOCK_SUFFIX, "a") as blocker:
         fcntl.flock(blocker, fcntl.LOCK_EX)
-        with patch.object(config, "LEDGER_EVIDENCE_PERSISTENCE_BUDGET_S", DEADLETTER_EXPIRY_BUDGET_S):
-            with ledger_read.ledger_request_scope(deadline_s=DEADLETTER_EXPIRY_BUDGET_S) as expired_scope:
-                expired_scope.deadline_at = time.monotonic()
-                started = time.monotonic()
-                with pytest.raises(ledger_read.LedgerQueryDeadline):
-                    ledger_deadletter.append_spend_deadletter_event(retry_path, {"event": {}})
-                assert time.monotonic() - started >= DEADLETTER_EXPIRY_BUDGET_S
-                assert time.monotonic() - started < DEADLETTER_EXPIRY_WATCHDOG_S * runner_budget_scale
-                assert ledger_read.current_ledger_request_scope() is expired_scope
+        with ledger_read.ledger_request_scope(deadline_s=DEADLETTER_EXPIRY_WATCHDOG_S) as live_scope:
+            ledger_deadletter.append_spend_deadletter_event(retry_path, {"event": {}})
+            assert ledger_read.current_ledger_request_scope() is live_scope
         fcntl.flock(blocker, fcntl.LOCK_UN)
-    assert not retry_path.exists()
+    from spendguard.store.money_ledger.ledger_writer import spend_deadletter_side_paths
+    side_paths = spend_deadletter_side_paths(retry_path)
+    assert not retry_path.exists() and len(side_paths) == 1
+    assert json.loads(side_paths[0].read_text()) == {"event": {}}
 
 
 if __name__ == "__main__":
