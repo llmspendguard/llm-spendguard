@@ -384,6 +384,147 @@ def test_killed_use_and_parallel_rotation_preserve_every_record():
     assert read_use_log(operation=ROTATION_OPERATION, limit=3)["matched"] == len(rows)
 
 
+def test_append_retries_when_rotation_removes_open_file():
+    from spendguard.store.configuration import begin_use, finish_use, read_use_log, use_log_path
+    from spendguard.store.configuration import use_log as log_module
+
+    operation = "append-during-rotation"
+    state = begin_use("cli", operation)
+    path = use_log_path()
+    number = max((number for number, _, _ in log_module._use_segments(path)), default=0) + 1
+    pending = path.with_name(f"{path.name}.{number}.pending")
+    packed = path.with_name(f"{path.name}.{number}.gz")
+    real_write = os.write
+    rotated = False
+
+    def rotate_before_write(fd, line):
+        nonlocal rotated
+        if not rotated:
+            rotated = True
+            os.replace(path, pending)
+            log_module._pack_use_segment(pending, packed)
+        return real_write(fd, line)
+
+    with patch.object(log_module, "USE_LOG_LOCK_WAIT_SECONDS", 0), \
+            patch.object(log_module.fcntl, "flock", side_effect=BlockingIOError), \
+            patch.object(log_module.os, "write", side_effect=rotate_before_write):
+        finish_use(state, "ok")
+    assert rotated
+    rows = read_use_log(operation=operation)["records"]
+    assert len(rows) == 1 and rows[0]["outcome"] == "ok", rows
+
+
+def test_reader_relists_segment_packed_before_open():
+    from spendguard.store.configuration import read_use_log, use_log_path
+    from spendguard.store.configuration import use_log as log_module
+
+    path = use_log_path()
+    number = max((number for number, _, _ in log_module._use_segments(path)), default=0) + 1
+    pending = path.with_name(f"{path.name}.{number}.pending")
+    packed = path.with_name(f"{path.name}.{number}.gz")
+    operation = "packed-before-open"
+    timestamp = datetime.now(timezone.utc).isoformat()
+    events = [
+        {"event": "start", "use_id": operation, "time": timestamp,
+         "surface": "cli", "operation": operation},
+        {"event": "end", "use_id": operation, "time": timestamp, "outcome": "ok"},
+    ]
+    pending.write_text("".join(json.dumps(event) + "\n" for event in events))
+    real_scan = log_module._scan_use_log_source
+    rotated = False
+
+    def pack_before_open(source, starts, retain, filters):
+        nonlocal rotated
+        if source == pending and not rotated:
+            rotated = True
+            log_module._pack_use_segment(pending, packed)
+        return real_scan(source, starts, retain, filters)
+
+    with patch.object(log_module, "_scan_use_log_source", side_effect=pack_before_open):
+        rows = read_use_log(operation=operation)["records"]
+    assert rotated
+    assert len(rows) == 1 and rows[0]["outcome"] == "ok", rows
+
+
+def test_reader_relists_live_file_renamed_before_open():
+    from spendguard.store.configuration import read_use_log, use_log_path
+    from spendguard.store.configuration import use_log as log_module
+
+    path = use_log_path()
+    number = max((number for number, _, _ in log_module._use_segments(path)), default=0) + 1
+    pending = path.with_name(f"{path.name}.{number}.pending")
+    packed = path.with_name(f"{path.name}.{number}.gz")
+    operation = "live-renamed-before-open"
+    timestamp = datetime.now(timezone.utc).isoformat()
+    events = [
+        {"event": "start", "use_id": operation, "time": timestamp,
+         "surface": "cli", "operation": operation},
+        {"event": "end", "use_id": operation, "time": timestamp, "outcome": "ok"},
+    ]
+    with path.open("a") as stream:
+        stream.write("".join(json.dumps(event) + "\n" for event in events))
+    real_scan = log_module._scan_use_log_source
+    rotated = False
+
+    def rename_before_open(source, starts, retain, filters):
+        nonlocal rotated
+        if source == path and not rotated:
+            rotated = True
+            os.replace(path, pending)
+            log_module._pack_use_segment(pending, packed)
+        return real_scan(source, starts, retain, filters)
+
+    with patch.object(log_module, "_scan_use_log_source", side_effect=rename_before_open):
+        rows = read_use_log(operation=operation)["records"]
+    assert rotated
+    assert len(rows) == 1 and rows[0]["outcome"] == "ok", rows
+
+
+def test_reader_deduplicates_retried_events_across_segments():
+    from spendguard.store.configuration import read_use_log, use_log_path
+    from spendguard.store.configuration import use_log as log_module
+
+    path = use_log_path()
+    number = max((number for number, _, _ in log_module._use_segments(path)), default=0) + 1
+    operation = "repeated-events-across-segments"
+    start = {"event": "start", "use_id": operation, "time": datetime.now(timezone.utc).isoformat(),
+             "surface": "cli", "operation": operation}
+    end = {"event": "end", "use_id": operation, "time": datetime.now(timezone.utc).isoformat(),
+           "outcome": "failed"}
+    log_module._append_use_record(start)
+    pending = path.with_name(f"{path.name}.{number}.pending")
+    os.replace(path, pending)
+    log_module._pack_use_segment(pending, path.with_name(f"{path.name}.{number}.gz"))
+    log_module._append_use_record(start)
+    log_module._append_use_record(end)
+    next_number = number + 1
+    pending = path.with_name(f"{path.name}.{next_number}.pending")
+    os.replace(path, pending)
+    log_module._pack_use_segment(pending, path.with_name(f"{path.name}.{next_number}.gz"))
+    log_module._append_use_record(end)
+    rows = read_use_log(operation=operation)["records"]
+    assert len(rows) == 1 and rows[0]["outcome"] == "failed", rows
+
+
+def test_reader_recovers_pending_segment_after_rename_without_pack():
+    from spendguard.store.configuration import read_use_log, use_log_path
+    from spendguard.store.configuration import use_log as log_module
+
+    path = use_log_path()
+    number = max((number for number, _, _ in log_module._use_segments(path)), default=0) + 1
+    operation = "pending-after-rename"
+    start = {"event": "start", "use_id": operation, "time": datetime.now(timezone.utc).isoformat(),
+             "surface": "cli", "operation": operation}
+    end = {"event": "end", "use_id": operation, "time": datetime.now(timezone.utc).isoformat(),
+           "outcome": "ok"}
+    log_module._append_use_record(start)
+    log_module._append_use_record(end)
+    pending = path.with_name(f"{path.name}.{number}.pending")
+    os.replace(path, pending)
+    rows = read_use_log(operation=operation)["records"]
+    assert len(rows) == 1 and rows[0]["outcome"] == "ok", rows
+
+
 def test_standin_ledger_calls_link_to_one_use_per_door():
     from spendguard.interface import cli, mcp_server
     from spendguard.store.call_corpus.calls import record_call
@@ -803,6 +944,11 @@ if __name__ == "__main__":
     test_mcp_tool_records_error_result_once()
     test_web_records_health_unauthorized_and_bad_body()
     test_killed_use_and_parallel_rotation_preserve_every_record()
+    test_reader_relists_segment_packed_before_open()
+    test_reader_relists_live_file_renamed_before_open()
+    test_reader_deduplicates_retried_events_across_segments()
+    test_reader_recovers_pending_segment_after_rename_without_pack()
+    test_append_retries_when_rotation_removes_open_file()
     test_standin_ledger_calls_link_to_one_use_per_door()
     test_unwritable_home_warns_once_without_changing_exit_code()
     test_registered_use_log_reads_match_on_all_three_surfaces()

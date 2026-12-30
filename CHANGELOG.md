@@ -13,6 +13,7 @@ All notable changes to **llm-spendguard**. Format loosely follows Keep a Changel
   no record is deleted.
 
 ### Fixed
+- **Use-log records survive rotation races.** Appends retry when the live file changes, and readers rescan when an archive changes during the read.
 - **A stuck call no longer holds up a bulk job.** Its worker is replaced, and a task's clock starts when a worker takes it.
 - **A paid bulk job with a dollar cap always ends.** When the rest of the cap cannot pay for the next call, the job stops
   and names the cap, the amount used and the estimate that did not fit.
