@@ -12,7 +12,7 @@ from contextlib import ExitStack
 from pathlib import Path
 from unittest.mock import patch
 
-from _runner_budget_calibration import scaled_test_hang_guard_seconds
+from _runner_budget_calibration import effective_runner_budget_scale, scaled_test_hang_guard_seconds
 from spendguard.manage.routing import lane_balance
 from spendguard.manage.token_operations import dispatch
 from spendguard.generate.execution import execution_accessors
@@ -42,14 +42,17 @@ def run_lost_worker_fan(*, worker_count=WORKER_COUNT, task_count=TASK_COUNT,
     callbacks = []
     lock = threading.Lock()
     capacity_checks = []
+    remaining_replacement_workers = worker_count if replacement_capacity is None else replacement_capacity
 
     def available_threads(count, *, minimum=1):
+        nonlocal remaining_replacement_workers
         if minimum:
             return worker_count
         with lock:
-            capacity_checks.append(count)
-            return (worker_count if replacement_capacity is None or len(capacity_checks) == 1
-                    else replacement_capacity)
+            replacement_workers_granted = min(count, remaining_replacement_workers)
+            remaining_replacement_workers -= replacement_workers_granted
+            capacity_checks.append((count, replacement_workers_granted))
+            return replacement_workers_granted
 
     def provider_reply(model, task):
         with lock:
@@ -89,7 +92,7 @@ def run_lost_worker_fan(*, worker_count=WORKER_COUNT, task_count=TASK_COUNT,
         try:
             rows = lane_balance.bulk_delegate(
                 tasks, "lost-worker-proof", force=True, max_workers=worker_count,
-                chunk_size=task_count, deadline_s=DEADLINE_SECONDS,
+                chunk_size=task_count, deadline_s=DEADLINE_SECONDS * effective_runner_budget_scale(),
                 refuse_billed=not paid, budget_usd=CAP_IN_CALLS * PAID_CALL_COST if paid else None,
                 checkpoint=str(checkpoint) if checkpoint else None,
                 settled_result_callback=lambda index, row: callbacks.append(index))
@@ -113,12 +116,27 @@ def test_all_workers_stuck_are_replaced_without_duplicate_sends():
 
 def test_replacements_can_also_stick_and_capacity_refusal_names_them():
     rows, sent, _, callbacks, _ = run_lost_worker_fan(
-        task_count=WORKER_COUNT * 3, stuck_count=WORKER_COUNT * 2, replacement_capacity=0)
+        task_count=WORKER_COUNT * 3, stuck_count=WORKER_COUNT * 2,
+        replacement_capacity=WORKER_COUNT)
     assert [row.get("reason") for row in rows[:WORKER_COUNT * 2]] == ["past_grace"] * (WORKER_COUNT * 2)
     assert all(row.get("reason") == "worker_capacity_exhausted" for row in rows[WORKER_COUNT * 2:])
     assert all(row["stuck_calls"] == list(range(WORKER_COUNT * 2)) for row in rows[WORKER_COUNT * 2:])
     assert len(sent) == WORKER_COUNT * 2
     assert collections.Counter(callbacks) == collections.Counter(range(WORKER_COUNT * 3))
+
+
+def test_replacements_are_granted_when_stuck_calls_end_one_by_one():
+    rows, sent, _, callbacks, capacity_checks = run_lost_worker_fan(
+        worker_count=SINGLE_WORKER_COUNT, task_count=WORKER_COUNT + SINGLE_TASK_COUNT,
+        stuck_count=WORKER_COUNT, replacement_capacity=WORKER_COUNT - SINGLE_WORKER_COUNT)
+    assert [row.get("reason") for row in rows[:WORKER_COUNT]] == ["past_grace"] * WORKER_COUNT
+    assert all(row.get("reason") == "worker_capacity_exhausted" for row in rows[WORKER_COUNT:])
+    assert all(row["stuck_calls"] == list(range(WORKER_COUNT)) for row in rows[WORKER_COUNT:])
+    assert len(sent) == WORKER_COUNT
+    assert collections.Counter(callbacks) == collections.Counter(range(WORKER_COUNT + SINGLE_TASK_COUNT))
+    assert sum(replacement_workers_granted for _, replacement_workers_granted in capacity_checks) == WORKER_COUNT - SINGLE_WORKER_COUNT
+    assert len([replacement_workers_granted for _, replacement_workers_granted in capacity_checks
+                if replacement_workers_granted]) == WORKER_COUNT - SINGLE_WORKER_COUNT
 
 
 def test_single_lost_worker_is_replaced():
@@ -158,6 +176,7 @@ def test_process_can_exit_with_lost_workers_still_running():
 if __name__ == "__main__":
     test_all_workers_stuck_are_replaced_without_duplicate_sends()
     test_replacements_can_also_stick_and_capacity_refusal_names_them()
+    test_replacements_are_granted_when_stuck_calls_end_one_by_one()
     test_single_lost_worker_is_replaced()
     test_late_paid_answer_after_replacement_and_checkpoint_resume()
     test_process_can_exit_with_lost_workers_still_running()
