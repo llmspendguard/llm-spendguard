@@ -18,8 +18,8 @@ import os as _settlement_os
 from spendguard.generate.execution import execution_accessors as _execution_accessors
 from spendguard.store.reference_data import reference_data_accessors as _reference_data_accessors
 from ... import config, bulk_resilience
-from .lane_fan_coordination import (FanAdmissionClock, _fan_runtime_dependencies, fan_hedging_enabled, fan_lane_capacities,
-                                    run_hedged_lane_attempt)
+from .lane_fan_coordination import (FanAdmissionClock, _FAN_ADMISSION_REFUSED, _fan_runtime_dependencies,
+                                    fan_hedging_enabled, fan_lane_capacities, run_hedged_lane_attempt)
 
 
 BulkResilienceRefused = bulk_resilience.BulkResilienceRefused
@@ -906,7 +906,7 @@ def _observed_bulk_chunk_capacity(chunk, tasks, arms, dispatch, execution_access
     return min((capacity for capacity in candidates if capacity is not None), default=len(chunk))
 
 
-def measured_bulk_thread_bound(task_count):
+def measured_bulk_thread_bound(task_count, *, minimum=1):
     """Bound fan threads by current free descriptors and memory for thread stacks."""
     import resource
     import threading
@@ -915,12 +915,12 @@ def measured_bulk_thread_bound(task_count):
     process = psutil.Process()
     soft_files, _ = resource.getrlimit(resource.RLIMIT_NOFILE)
     free_files = (task_count if soft_files == resource.RLIM_INFINITY
-                  else max(1, soft_files - process.num_fds()))
+                  else max(minimum, soft_files - process.num_fds()))
     stack_bytes = threading.stack_size() or resource.getrlimit(resource.RLIMIT_STACK)[0]
     if stack_bytes == resource.RLIM_INFINITY or stack_bytes <= 0:
         stack_bytes = max(1, process.memory_info().rss // max(1, process.num_threads()))
-    free_memory_threads = max(1, psutil.virtual_memory().available // stack_bytes)
-    return max(1, min(task_count, free_files, free_memory_threads))
+    free_memory_threads = max(minimum, psutil.virtual_memory().available // stack_bytes)
+    return max(minimum, min(task_count, free_files, free_memory_threads))
 
 
 def bulk_plan_fan_width(arms, dispatch, resource_bound, unknown_probe):
@@ -2101,6 +2101,10 @@ def bulk_delegate(tasks, intent, system=None, reasoning=None, max_workers=None,
                 return admission_bound, plan_deadline
             _fan_event = _th.Event()
             ex = _cf.ThreadPoolExecutor(max_workers=_fan_worker_count)
+            _fan_pools = {ex: {"capacity": _fan_worker_count, "active": 0, "lost": 0}}
+            _fan_future_pool = {}
+            _fan_worker_wait_deadlines = {}
+            _lost_worker_indices = set()
             _fan_timed_out = False
             _fan_deliberate_stop = None
             import contextvars
@@ -2171,7 +2175,10 @@ def bulk_delegate(tasks, intent, system=None, reasoning=None, max_workers=None,
             def coordinate_bulk_chunk_admission(
                     chunk=chunk, _fan_worker_count=_fan_worker_count,
                     _fut_idx=_fut_idx, _task_bound_s=_task_bound_s, c0=c0,
-                    _paid_send_token=_paid_send_token, ex=ex):
+                    _paid_send_token=_paid_send_token, ex=ex,
+                    _fan_pools=_fan_pools, _fan_future_pool=_fan_future_pool,
+                    _fan_worker_wait_deadlines=_fan_worker_wait_deadlines,
+                    _lost_worker_indices=_lost_worker_indices):
                 nonlocal _fan_timed_out, _fan_deliberate_stop, _fan_event, _budget_final_refusal
                 try:
                     _pending = {}
@@ -2180,6 +2187,23 @@ def bulk_delegate(tasks, intent, system=None, reasoning=None, max_workers=None,
                     _unknown_probe = 1
                     _last_width = None
                     _issued_count = 0
+
+                    def available_bulk_fan_pool(_fan_pools=_fan_pools,
+                                                _lost_worker_indices=_lost_worker_indices):
+                        if _lost_worker_indices:
+                            usable = sum(state["capacity"] - state["lost"] for state in _fan_pools.values())
+                            needed = min(_fan_worker_count - usable, len(chunk) - _issued_count)
+                            if needed > 0:
+                                available = measured_bulk_thread_bound(needed, minimum=0)
+                                if available > 0:
+                                    replacement = _cf.ThreadPoolExecutor(max_workers=min(needed, available))
+                                    _fan_pools[replacement] = {"capacity": min(needed, available), "active": 0, "lost": 0}
+                                    return replacement
+                        for pool, state in _fan_pools.items():
+                            if state["active"] + state["lost"] < state["capacity"]:
+                                return pool
+                        return None
+
                     while _pending or not _chunk_exhausted:
                         if _fan_deliberate_stop is not None and not _pending:
                             break
@@ -2201,6 +2225,9 @@ def bulk_delegate(tasks, intent, system=None, reasoning=None, max_workers=None,
                             if len(_fut_idx) == 0:
                                 _bulk_notify(f"bulk width {_current_width} from {_current_source}")
                         while len(_pending) < _current_width and not _chunk_exhausted and _fan_deliberate_stop is None:
+                            _submit_pool = available_bulk_fan_pool()
+                            if _submit_pool is None:
+                                break
                             with _budget_condition:
                                 _cap_committed = (_budget is not None and _budget_paid_seen
                                                   and _budget_committed() >= _budget)
@@ -2245,13 +2272,21 @@ def bulk_delegate(tasks, intent, system=None, reasoning=None, max_workers=None,
                             else:
                                 _task_clock.event = _fan_event
                             _task_fan_clocks[i] = _task_clock
-                            fut = ex.submit(contextvars.copy_context().run, _run_and_stamp_task, i, tasks[i], _task_clock)
+                            fut = _submit_pool.submit(contextvars.copy_context().run, _run_and_stamp_task,
+                                                      i, tasks[i], _task_clock)
+                            _fan_worker_wait_deadlines[fut] = FanAdmissionClock(
+                                [], admission_bound=_task_clock.admission_bound,
+                                execution_bound=_task_clock.execution_bound,
+                                monotonic=_time.monotonic).admission_deadline
+                            _fan_pools[_submit_pool]["active"] += 1
+                            _fan_future_pool[fut] = _submit_pool
                             _fut_idx[fut] = i
                             _pending[fut] = i
                             fut.add_done_callback(lambda _fut, event=_fan_event: event.set())
                         for fut, i in list(_pending.items()):
                             if fut.done():
                                 _pending.pop(fut)
+                                _fan_pools[_fan_future_pool[fut]]["active"] -= 1
                                 try:
                                     _settle_fan_future(fut)
                                 except _STOP_TYPES as _deliberate_stop:
@@ -2260,10 +2295,20 @@ def bulk_delegate(tasks, intent, system=None, reasoning=None, max_workers=None,
                             else:
                                 _task_clock = _task_fan_clocks[i]
                                 _reason = _task_clock.expired(i)
+                                if _reason is None and _time.monotonic() >= _fan_worker_wait_deadlines[fut]:
+                                    with _task_clock.lock:
+                                        if _task_clock.started is None:
+                                            _task_clock.admitted[i] = _FAN_ADMISSION_REFUSED
+                                            _reason = "dispatch_saturated"
                                 if _reason:
                                     _pending.pop(fut)
                                     _fan_timed_out = True
-                                    fut.cancel()
+                                    cancelled = fut.cancel()
+                                    _pool_state = _fan_pools[_fan_future_pool[fut]]
+                                    _pool_state["active"] -= 1
+                                    if not cancelled:
+                                        _pool_state["lost"] += 1
+                                        _lost_worker_indices.add(i)
                                     _abandon_paid_task(i)
                                     res = {"text": None, "lane": None, "use_name": None, "model": None,
                                            "billed": False, "reason": _reason,
@@ -2290,13 +2335,30 @@ def bulk_delegate(tasks, intent, system=None, reasoning=None, max_workers=None,
                                 if _unknown_probe <= _fan_worker_count and not _chunk_exhausted:
                                     continue
                         if _pending:
-                            _next = min(_task_fan_clocks[i].deadline(i) for i in _pending.values())
-                            _fan_event.wait(None if _next == float("inf") else max(0.0, _next - _time.monotonic()))
+                            _next = min(min(_task_fan_clocks[i].deadline(i), _fan_worker_wait_deadlines[fut])
+                                        if _task_fan_clocks[i].started is None else _task_fan_clocks[i].deadline(i)
+                                        for fut, i in _pending.items())
+                            _fan_event.wait(max(0.0, _next - _time.monotonic()))
+                        elif not _chunk_exhausted and available_bulk_fan_pool() is None:
+                            _stuck = sorted(_lost_worker_indices)
+                            for i in _next_chunk_task:
+                                res = {"text": None, "lane": None, "use_name": None, "model": None,
+                                       "billed": False, "reason": "worker_capacity_exhausted",
+                                       "error": f"no replacement worker fits; stuck calls at task indices {_stuck}",
+                                       "stuck_calls": _stuck}
+                                results[i] = res
+                                try:
+                                    if settled_result_callback is not None:
+                                        _settle_callback_with_bound(settled_result_callback, i, res, _task_bound_s)
+                                finally:
+                                    _checkpoint(i, res)
+                            _chunk_exhausted = True
                 finally:
                     _execution_accessors.bulk_paid_send_wrapper_context.reset(_paid_send_token)
                     # Normal chunks still drain completely. A timed-out chunk never joins a wedged worker; Python cannot
                     # preempt it, and admitted calls remain uncancelled so any eventual billing is recorded by the ledger.
-                    ex.shutdown(wait=not _fan_timed_out)
+                    for pool in _fan_pools:
+                        pool.shutdown(wait=not _fan_timed_out)
             coordinate_bulk_chunk_admission()
             if _fan_deliberate_stop is not None:
                 raise _fan_deliberate_stop

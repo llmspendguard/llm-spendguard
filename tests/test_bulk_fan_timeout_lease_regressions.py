@@ -73,6 +73,7 @@ def test_expired_admitted_fan_is_persisted_as_past_grace():
             pass
 
     def expire_admitted(clock, index):
+        clock.begin_worker_admission()
         clock.record_fan_admission(index)
         return "fan_coordinator_timeout"
 
