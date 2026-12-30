@@ -7,7 +7,9 @@ align_test_startup_home(prefix="sg-deadletter-live-catchup-")
 import json
 import os
 import threading
+import time
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from spendguard import config
@@ -164,7 +166,7 @@ def test_deadletter_live_writer_enters_between_replay_steps():
         assert release_next_step.wait(EVENT_WAIT_SECONDS)
 
     with patch.object(ledger_deadletter, "stage_and_commit_spend_deadletters", side_effect=staged_step), \
-         patch.object(ledger_deadletter.time, "sleep", side_effect=pause_between_steps):
+         patch.object(ledger_module, "time", SimpleNamespace(**{**vars(time), "sleep": pause_between_steps})):
         owner = threading.Thread(target=lambda: ledger_deadletter.drain_spend_deadletter_events([spool]))
         owner.start()
         try:

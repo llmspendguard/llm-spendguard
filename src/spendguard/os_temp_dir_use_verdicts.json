@@ -428,10 +428,17 @@
   },
   {
     "module": "spendguard.store.configuration.compressed_segment",
-    "qualname": "publish_verified_gzip_segment",
+    "qualname": "open_locked_gzip_segment_temporary",
     "callee": "tempfile.mkstemp",
     "verdict": "ephemeral_by_design",
-    "reason": "A compressed segment is staged beside its destination, verified and durably linked before its source can be removed."
+    "reason": "A compressed segment is staged beside its destination under a lock, verified and durably linked before its source can be removed; the next publisher removes only unlocked leftovers of a stopped one."
+  },
+  {
+    "module": "spendguard.store.configuration.config_store",
+    "qualname": "publish_atomic_json_sidecar",
+    "callee": "tempfile.mkstemp",
+    "verdict": "ephemeral_by_design",
+    "reason": "One retry record is staged beside its spool in the ledger home, synced, and atomically renamed to its durable sidecar name before the write is acknowledged."
   },
   {
     "module": "spendguard.platform.distribution",
