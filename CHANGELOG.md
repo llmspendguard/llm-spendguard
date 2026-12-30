@@ -2,6 +2,24 @@
 
 All notable changes to **llm-spendguard**. Format loosely follows Keep a Changelog; dates are UTC.
 
+## [0.16.101] — 2026-12-31
+
+### Changed
+- **Calls at once on a subscription plan are learned, never preset.** The vendor's own refusals lower the number and
+  successes raise it again, shared by every program on the computer. A refused call waits and is tried again. A ceiling
+  exists only when you save one. Bulk and queued work follows the same rule.
+- **Before a plan program starts, memory is checked.** A start can wait a short time for memory; it is never refused.
+- **The outcome log describes each change, not the whole waiting list.** Past its limit it is compressed into an archive;
+  no record is deleted.
+
+### Fixed
+- **A stuck call no longer holds up a bulk job.** Its worker is replaced, and a task's clock starts when a worker takes it.
+- **A paid bulk job with a dollar cap always ends.** When the rest of the cap cannot pay for the next call, the job stops
+  and names the cap, the amount used and the estimate that did not fit.
+- **One entry that cannot be replayed no longer holds back other records.** It moves to its own file with its reason, and
+  catching up runs in short steps that let live calls through. A run killed at any moment loses nothing and records
+  nothing twice.
+
 ## [0.16.100] — 2026-12-29
 
 ### Added
