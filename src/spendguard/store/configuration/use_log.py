@@ -21,6 +21,8 @@ USE_LOG_SESSION_KEYS = ("SPENDGUARD_SESSION_ID", "CODEX_THREAD_ID", "CLAUDE_SESS
 USE_LOG_OPTION_TOKEN = re.compile(r"-{1,2}[A-Za-z][A-Za-z0-9_-]*\Z")  # Fixed CLI option grammar, not a meaning decision.
 USE_LOG_LOCK_WAIT_SECONDS = 0.5
 USE_LOG_LOCK_RETRY_SECONDS = 0.01
+USE_LOG_APPEND_RETRY_LIMIT = 8
+USE_LOG_READ_RELIST_LIMIT = 8
 USE_LOG_DEFAULT_READ_LIMIT = 100
 USE_LOG_TAIL_CHUNK_BYTES = 4096
 # File times can lag the clock: a few milliseconds on Linux, up to two seconds on the coarsest file systems.
@@ -40,13 +42,13 @@ def use_log_failure():
     return _USE_LAST_FAILURE
 
 
-def _use_log_warn(exc):
+def _use_log_warn(exc, *, action="write"):
     global _USE_WARNED, _USE_LAST_FAILURE
     _USE_LAST_FAILURE = f"{type(exc).__name__}: {exc}"
     with _USE_WARNING_LOCK:
         if not _USE_WARNED:
             _USE_WARNED = True
-            print(f"spendguard: use log write failed: {_USE_LAST_FAILURE}", file=sys.stderr)
+            print(f"spendguard: use log {action} failed: {_USE_LAST_FAILURE}", file=sys.stderr)
 
 
 def _use_segments(path):
@@ -80,13 +82,26 @@ def _pack_use_segment(pending, packed):
 
 
 def _append_use_line(path, line):
-    fd = os.open(path, os.O_CREAT | os.O_APPEND | os.O_WRONLY, 0o600)
-    try:
-        os.fchmod(fd, 0o600)
-        if os.write(fd, line) != len(line):
-            raise OSError("short atomic use-log append")
-    finally:
-        os.close(fd)
+    # A writer can time out on the rotation lock and open the old inode.
+    # The packer reads only after rename, so a matching pathname after write
+    # proves this line was written before that inode could be packed.
+    # A missing or changed pathname leaves the write uncertain: retry it.
+    for _ in range(USE_LOG_APPEND_RETRY_LIMIT):
+        fd = os.open(path, os.O_CREAT | os.O_APPEND | os.O_WRONLY, 0o600)
+        try:
+            os.fchmod(fd, 0o600)
+            if os.write(fd, line) != len(line):
+                raise OSError("short atomic use-log append")
+            written = os.fstat(fd)
+            try:
+                current = os.stat(path)
+            except FileNotFoundError:
+                current = None
+            if current is not None and (written.st_dev, written.st_ino) == (current.st_dev, current.st_ino):
+                return
+        finally:
+            os.close(fd)
+    raise OSError("use log rotated during every bounded append attempt")
 
 
 def _append_use_record(record):
@@ -363,27 +378,25 @@ def _scan_use_log_source(source, starts, retain, filters):
     return unreadable
 
 
-def read_use_log(*, since: str | None = None, until: str | None = None,
-                 surface: str | None = None, operation: str | None = None,
-                 outcome: str | None = None, limit: int | None = USE_LOG_DEFAULT_READ_LIMIT) -> dict:
-    """Read matched use records, newest last, including compressed history and unfinished starts.
-
-    since and until are inclusive UTC timestamps. surface, operation and outcome match recorded values.
-    limit returns only the newest requested records, while matched counts every matching use.
-    None explicitly requests all records; the default bounds MCP answers.
-    unreadable_lines counts damaged JSONL lines or segments that could not be read.
-    """
-    since = _normalize_use_log_utc_bound(since)
-    until = _normalize_use_log_utc_bound(until)
-    path = use_log_path()
-    starts, unreadable = {}, 0
+def _inventory_use_log_sources(path):
+    # Segment names reveal pending-to-packed transitions; live identity also
+    # catches a rename followed by creation of a new file at the same path.
     segments = sorted(_use_segments(path)) if path.parent.exists() else []
     packed_numbers = {number for number, kind, _ in segments if kind == "gzip"}
     sources = [candidate for number, kind, candidate in segments
                if kind == "gzip" or number not in packed_numbers]
-    if path.exists():
+    try:
+        live = path.stat()
+    except FileNotFoundError:
+        live_identity = None
+    else:
+        live_identity = (live.st_dev, live.st_ino)
         sources.append(path)
-    requested = None if limit is None else max(0, int(limit))
+    return sources, (tuple(segments), live_identity)
+
+
+def _scan_use_log_inventory(sources, requested, since_epoch, filters):
+    starts, unreadable = {}, 0
     recent = []
     matched = 0
     sequence = 0
@@ -403,8 +416,6 @@ def read_use_log(*, since: str | None = None, until: str | None = None,
             elif entry > recent[0]:
                 heapq.heapreplace(recent, entry)
 
-    since_epoch = datetime.fromisoformat(since).timestamp() if since else None
-    filters = (since, until, surface, operation, outcome)
     for source in sources:
         try:
             if since_epoch is not None and source.stat().st_mtime + USE_LOG_FILE_TIME_LAG_SECONDS < since_epoch:
@@ -413,7 +424,35 @@ def read_use_log(*, since: str | None = None, until: str | None = None,
         except (OSError, UnicodeError):
             unreadable += 1
     for start in starts.values():
-        retain(_matched_use_record(start, None, since, until, surface, operation, outcome))
+        retain(_matched_use_record(start, None, *filters))
     records = [row for _, _, row in sorted(recent)]
     return {"records": records, "matched": matched, "unreadable_lines": unreadable,
             "bound_applied": matched > len(records)}
+
+
+def read_use_log(*, since: str | None = None, until: str | None = None,
+                 surface: str | None = None, operation: str | None = None,
+                 outcome: str | None = None, limit: int | None = USE_LOG_DEFAULT_READ_LIMIT) -> dict:
+    """Read matched use records, newest last, including compressed history and unfinished starts.
+
+    since and until are inclusive UTC timestamps. surface, operation and outcome match recorded values.
+    limit returns only the newest requested records, while matched counts every matching use.
+    None explicitly requests all records; the default bounds MCP answers.
+    unreadable_lines counts damaged JSONL lines or segments that could not be read.
+    """
+    since = _normalize_use_log_utc_bound(since)
+    until = _normalize_use_log_utc_bound(until)
+    path = use_log_path()
+    requested = None if limit is None else max(0, int(limit))
+    since_epoch = datetime.fromisoformat(since).timestamp() if since else None
+    filters = (since, until, surface, operation, outcome)
+    # A pending segment can become gzip after listing but before open. Rebuild
+    # the result from a fresh inventory whenever rotation changed the sources.
+    for attempt in range(USE_LOG_READ_RELIST_LIMIT):
+        sources, inventory = _inventory_use_log_sources(path)
+        result = _scan_use_log_inventory(sources, requested, since_epoch, filters)
+        if _inventory_use_log_sources(path)[1] != inventory:
+            if attempt + 1 < USE_LOG_READ_RELIST_LIMIT:
+                continue
+            _use_log_warn(OSError("use log changed during every bounded read attempt"), action="read")
+        return result
