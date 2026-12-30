@@ -30,6 +30,7 @@ from .ledger_writer import LEDGER_DEADLETTER_LOCK_SUFFIX as LEDGER_DEADLETTER_LO
 from .ledger import orchestrate_spend_deadletter_catchup, scan_last_spooled_lease_intents, apply_batched_spooled_leases
 
 LEDGER_DEADLETTER_UNTOUCHED_REASON = "drain step limit reached"
+LEDGER_DEADLETTER_FAILED_THIS_CATCHUP_REASON = "failed in this catch-up; the next one retries it"
 
 
 def append_spend_deadletter_outcome_event(path, payload):
@@ -95,6 +96,28 @@ def lease_intent_waits_for_earlier_spooled_intent(payload, waiting_conversations
     return conversation is not None and conversation in waiting_conversations
 
 
+def reason_spend_deadletter_row_waits(payload, line, failed_lines, waiting_conversations):
+    """Say why a replayable row must wait, or None when it can be tried now."""
+    if line in failed_lines:
+        return payload.get("retry_error") or LEDGER_DEADLETTER_FAILED_THIS_CATCHUP_REASON
+    if lease_intent_waits_for_earlier_spooled_intent(payload, waiting_conversations):
+        return "earlier lease intent for same conversation is waiting"
+    return None
+
+
+def remember_failed_spend_deadletter_lines(failed_lines, retained, attempted_numbers):
+    """Keep failed rows out of the later steps of this catch-up.
+
+    A short disturbance must not use up every retry within one run of short steps.
+    """
+    failed_lines.update(line for number, line in retained if number in attempted_numbers)
+
+
+def spend_deadletter_step_is_over(progressed_rows, step_started, step_work_s):
+    """End a step after its work time, but never before it moved one row forward."""
+    return progressed_rows and time.monotonic() - step_started >= step_work_s
+
+
 def spend_deadletter_step_settings():
     """Read the validated replay budgets from the ledger settings."""
     retry_limit = spend_deadletter_retry_limit()
@@ -122,7 +145,7 @@ def commit_staged_spend_deadletter_replay(writer_connection):
         return commit_error
 
 
-def stage_and_commit_spend_deadletters(paths, spool_locks):
+def stage_and_commit_spend_deadletters(paths, spool_locks, failed_lines):
     """Keep every spool locked until the one authoritative replay commit."""
     from spendguard.manage.admission.admission_accessors import resolve_spend_event_retry_paths as spend_event_retry_paths
     from .ledger import SpendLedger
@@ -132,7 +155,8 @@ def stage_and_commit_spend_deadletters(paths, spool_locks):
         raise RuntimeError("Deadletter drain requires ownership of its final commit")
     retry_limit, max_rows, step_work_s = spend_deadletter_step_settings()
     from spendguard.manage.admission.admission_accessors import resolve_spend_event_retry_spool_durability as spool_durability
-    report = {"committed": 0, "retained": 0, "promoted": 0, "errors": [], "retained_reasons": {}}
+    report = {"committed": 0, "retained": 0, "promoted": 0, "errors": [], "retained_reasons": {},
+              "reviewed_reasons": Counter()}
     staged_spools = []
     locked_spool_paths = set()
     candidates = [Path(path).resolve() for path in (paths if paths is not None else spend_event_retry_paths())]
@@ -161,17 +185,17 @@ def stage_and_commit_spend_deadletters(paths, spool_locks):
                 retry_path, spool_lines)
             waiting_conversations = set()
             attempted_rows = 0
-            processed_rows = 0
+            finished_rows = 0
+            attempted_numbers = set()
             lease_rows = []
             # An attempted row consumes the per-pass budget. Review-only rows
             # are retained but cannot starve later replayable money entries.
             for line_number, line in enumerate(spool_lines):
-                if processed_rows and time.monotonic() - step_started >= step_work_s:
+                if spend_deadletter_step_is_over(attempted_rows + finished_rows, step_started, step_work_s):
                     untouched = spool_lines[line_number:]
                     retained.extend(enumerate(untouched, start=line_number))
                     retention_reasons.extend([LEDGER_DEADLETTER_UNTOUCHED_REASON] * len(untouched))
                     break
-                processed_rows += 1
                 payload = None
                 retry_chargeable_failure = False
                 conversation = None
@@ -182,18 +206,24 @@ def stage_and_commit_spend_deadletters(paths, spool_locks):
                     if conversation is not None and (last_lease_index[conversation] != line_number
                                                      or conversation in later_side_conversations):
                         superseded_events.append(payload)
+                        finished_rows += 1
                         continue
                     if retention_reason is None:
                         retention_reason = spend_deadletter_retention_reason(payload, retry_limit)
                     if retention_reason:
+                        # Only a durable list hands these rows to review; elsewhere they stay.
+                        finished_rows += bool(spool_durability(retry_path))
                         retained.append((line_number, line))
                         retention_reasons.append(retention_reason)
                         if conversation is not None:
                             waiting_conversations.add(conversation)
                         continue
-                    if lease_intent_waits_for_earlier_spooled_intent(payload, waiting_conversations):
+                    waiting_reason = reason_spend_deadletter_row_waits(
+                        payload, line, failed_lines, waiting_conversations)
+                    if waiting_reason:
                         retained.append((line_number, line))
-                        retention_reasons.append("earlier lease intent for same conversation is waiting")
+                        retention_reasons.append(waiting_reason)
+                        waiting_conversations.add(conversation)
                         continue
                     if attempted_rows >= max_rows:
                         untouched = spool_lines[line_number:]
@@ -201,6 +231,7 @@ def stage_and_commit_spend_deadletters(paths, spool_locks):
                         retention_reasons.extend([LEDGER_DEADLETTER_UNTOUCHED_REASON] * len(untouched))
                         break
                     attempted_rows += 1
+                    attempted_numbers.add(line_number)
                     if "codex_session_lease" in payload:
                         lease_rows.append((line_number, line, payload))
                         continue
@@ -253,6 +284,7 @@ def stage_and_commit_spend_deadletters(paths, spool_locks):
                         retained.append((line_number, line))
             apply_batched_spooled_leases(lease_rows, rollback_lines, retained, recovered_events,
                                          retention_reasons, report)
+            remember_failed_spend_deadletter_lines(failed_lines, retained, attempted_numbers)
             retained.sort(key=lambda item: item[0])
             staged_spools.append((retry_path, retained, rollback_lines, recovered_events, retention_reasons,
                                   spool_lines, superseded_events))
@@ -301,6 +333,7 @@ def finalize_spend_deadletter_spools(staged_spools, committed, finalization_erro
         report["retained"] += len(retained) + len(review_rows)
         for reason in retention_reasons:
             report["retained_reasons"][reason] = report["retained_reasons"].get(reason, 0) + 1
+        report["reviewed_reasons"].update(row["reason"] for row in review_rows)
         if review_rows:
             append_reviewed_spend_deadletter_rows(retry_path, review_rows)
         replace_changed_spend_deadletter_spool(replace_spend_deadletter_spool, retry_path, retained, spool_lines)

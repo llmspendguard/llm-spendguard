@@ -1868,6 +1868,7 @@ def orchestrate_spend_deadletter_catchup(paths, stage_replay, owner_lock_name, u
         if not owns_replay:
             return {**total, "busy": True}
         final_steps = {}
+        failed_lines = set()
         first_step_error = None
         for candidate in candidates:
             while not handoff_spend_deadletter_backlog(candidate, LEDGER_DEADLETTER_SIDE_COORD_SUFFIX,
@@ -1888,7 +1889,7 @@ def orchestrate_spend_deadletter_catchup(paths, stage_replay, owner_lock_name, u
                 try:
                     with contextlib.ExitStack() as spool_locks:
                         step = run_ledger_write(
-                            lambda replay_path=current: stage_replay([replay_path], spool_locks))
+                            lambda replay_path=current: stage_replay([replay_path], spool_locks, failed_lines))
                 except Exception as step_error:
                     if first_step_error is None:
                         first_step_error = step_error
@@ -1896,6 +1897,11 @@ def orchestrate_spend_deadletter_catchup(paths, stage_replay, owner_lock_name, u
                 total["committed"] += step["committed"]
                 total["promoted"] += step["promoted"]
                 total["errors"].extend(step["errors"])
+                # Rows an earlier step moved to review are gone from the list, so the last
+                # step cannot count them; rows still waiting are counted by the last step only.
+                for reason, count in final_steps.get(current, {}).get("reviewed_reasons", {}).items():
+                    total["retained"] += count
+                    total["retained_reasons"][reason] = total["retained_reasons"].get(reason, 0) + count
                 final_steps[current] = step
                 if step.get("superseded"):
                     total["superseded"] = total.get("superseded", 0) + step["superseded"]
@@ -1914,7 +1920,7 @@ def orchestrate_spend_deadletter_catchup(paths, stage_replay, owner_lock_name, u
                                 cleanup_finished_spend_deadletter_side(current)
                         finally:
                             fcntl.flock(coordinator.fileno(), fcntl.LOCK_UN)
-        total["retained"] = sum(step["retained"] for step in final_steps.values())
+        total["retained"] += sum(step["retained"] for step in final_steps.values())
         for step in final_steps.values():
             for reason, count in step["retained_reasons"].items():
                 total["retained_reasons"][reason] = total["retained_reasons"].get(reason, 0) + count

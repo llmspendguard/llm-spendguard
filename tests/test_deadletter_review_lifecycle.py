@@ -25,13 +25,16 @@ from spendguard.store.money_ledger.ledger import SpendLedger
 from spendguard.store.money_ledger.ledger_writer import (
     append_spend_deadletter_event, locked_spend_deadletter_path,
 )
+from _deadletter_test_limits import EVENT_THAT_MUST_COME_WAIT_S, use_unhurried_ledger_writes
+
+use_unhurried_ledger_writes()
 
 REVIEW_LIFECYCLE_GAP = {"realtime_log_gap": {"reason": "fixture"}}
 REVIEW_LIFECYCLE_CHARGE = {"provider": "fixture", "model": "fixture", "kind": "fixture", "cost": "0.017"}
 REVIEW_LIFECYCLE_LEASE = {"action": "hold", "thread_id": "review-lifecycle-thread", "worker_pid": 37,
                           "worker_birth": 1.0, "worker_version": "fixture"}
 REVIEW_LIFECYCLE_WRITE_COUNT = 200
-REVIEW_LIFECYCLE_WAIT_SECONDS = 15.0
+REVIEW_LIFECYCLE_WAIT_SECONDS = EVENT_THAT_MUST_COME_WAIT_S
 REVIEW_LIFECYCLE_REVIEW_SUFFIX = ".review.jsonl"
 REVIEW_LIFECYCLE_STEP_ROWS = 1
 
@@ -99,11 +102,11 @@ def test_review_lifecycle_folds_live_side_files_without_artifacts():
             return REVIEW_LIFECYCLE_STEP_ROWS
         return original_config(section, key, default)
 
-    def held_stage(paths, spool_locks):
+    def held_stage(paths, spool_locks, failed_lines):
         if paths[0] != spool and not entered.is_set():
             entered.set()
             assert release.wait(REVIEW_LIFECYCLE_WAIT_SECONDS)
-        return original_stage(paths, spool_locks)
+        return original_stage(paths, spool_locks, failed_lines)
 
     def run_catchup():
         try:

@@ -20,6 +20,9 @@ from spendguard.store.money_ledger.ledger_deadletter import drain_spend_deadlett
 from spendguard.store.money_ledger import ledger_deadletter
 from spendguard.store.money_ledger.ledger_writer import append_spend_deadletter_event
 from spendguard.manage import token_operations
+from _deadletter_test_limits import ONE_ROW_STEP_WORK_S, use_unhurried_ledger_writes
+
+use_unhurried_ledger_writes()
 
 INDEPENDENT_REPLAY_HOME = Path(os.environ["INDEPENDENT_REPLAY_TEST_HOME"])
 INDEPENDENT_REPLAY_CHARGE = {"provider": "fixture", "model": "fixture", "kind": "fixture", "cost": "0.017"}
@@ -27,6 +30,7 @@ INDEPENDENT_REPLAY_GAP = {"realtime_log_gap": {"reason": "fixture"}}
 INDEPENDENT_REPLAY_LEASE_TEMPLATE = {"action": "settle", "worker_pid": 1, "worker_birth": 1.0,
                                      "worker_version": "fixture"}
 INDEPENDENT_REPLAY_LARGE_ROW_COUNT = 34000
+INDEPENDENT_REPLAY_SHORT_STEP_REVIEW_COUNT = 20
 INDEPENDENT_REPLAY_OUTCOME_MAX_BYTES = 1024
 
 
@@ -155,6 +159,88 @@ def test_independent_replay_outcome_line_tracks_one_change_behind_many_reviews()
     assert len(retained) == len(review_rows)
     assert all(json.loads(row) == INDEPENDENT_REPLAY_GAP for row in retained)
     assert max(len(line) for line in outcomes.read_bytes().splitlines()) < INDEPENDENT_REPLAY_OUTCOME_MAX_BYTES
+
+
+def test_independent_replay_reaches_a_lease_behind_reviews_in_one_row_steps():
+    spool = INDEPENDENT_REPLAY_HOME / "reviews-in-one-row-steps.jsonl"
+    for _ in range(INDEPENDENT_REPLAY_SHORT_STEP_REVIEW_COUNT):
+        append_spend_deadletter_event(spool, INDEPENDENT_REPLAY_GAP)
+    append_spend_deadletter_event(spool, independent_replay_lease("behind-short-steps"))
+    applied = []
+    with patch.object(token_operations, "apply_codex_session_lease_event",
+                      side_effect=independent_replay_mock_apply_into(applied)), independent_replay_one_row_steps():
+        report = drain_spend_deadletter_events([spool])
+    assert [event["thread_id"] for event in applied] == ["behind-short-steps"]
+    assert report["committed"] == 1 and report["retained"] == INDEPENDENT_REPLAY_SHORT_STEP_REVIEW_COUNT, report
+    assert spool.read_bytes() == b""
+    assert len(independent_replay_review_rows(spool)) == INDEPENDENT_REPLAY_SHORT_STEP_REVIEW_COUNT
+
+
+def independent_replay_one_row_steps():
+    return patch.object(ledger_deadletter.config, "LEDGER_DEADLETTER_STEP_WORK_S", ONE_ROW_STEP_WORK_S)
+
+
+def independent_replay_failing_apply_into(seen, failing):
+    accept = independent_replay_mock_apply_into(seen)
+
+    def apply_or_fail(event=None, *, batch_events=None):
+        def attempt(one):
+            if one["thread_id"] in failing:
+                failing[one["thread_id"]] += 1
+                return OSError("fixture disturbance")
+            accept(one)
+            return None
+        if batch_events is not None:
+            return [attempt(one) for one in batch_events]
+        failure = attempt(event)
+        if failure is not None:
+            raise failure
+    return apply_or_fail
+
+
+def test_independent_replay_tries_a_failing_entry_once_per_catchup_in_one_row_steps():
+    spool = INDEPENDENT_REPLAY_HOME / "failing-first.jsonl"
+    failing = {"fails-1": 0, "fails-2": 0}
+    for conversation in ("fails-1", "fails-2", "works-1", "works-2"):
+        append_spend_deadletter_event(spool, independent_replay_lease(conversation))
+    applied = []
+    with patch.object(token_operations, "apply_codex_session_lease_event",
+                      side_effect=independent_replay_failing_apply_into(applied, failing)), \
+            independent_replay_one_row_steps():
+        report = drain_spend_deadletter_events([spool])
+        assert failing == {"fails-1": 1, "fails-2": 1}
+        assert [event["thread_id"] for event in applied] == ["works-1", "works-2"]
+        assert report["committed"] == 2 and report["retained"] == 2, report
+        assert [json.loads(line)["retry_attempts"] for line in spool.read_text().splitlines()] == [1, 1]
+        failing.clear()
+        assert drain_spend_deadletter_events([spool])["committed"] == 2
+    assert spool.read_text() == ""
+
+
+def test_independent_replay_ends_when_review_rows_cannot_leave_a_temporary_list():
+    spool = INDEPENDENT_REPLAY_HOME / "temporary-list.jsonl"
+    for _ in range(2):
+        append_spend_deadletter_event(spool, INDEPENDENT_REPLAY_GAP)
+    append_spend_deadletter_event(spool, independent_replay_lease("behind-temporary-reviews"))
+    applied = []
+    steps = []
+    original_stage = ledger_deadletter.stage_and_commit_spend_deadletters
+
+    def counted_stage(*stage_arguments):
+        steps.append(stage_arguments)
+        assert len(steps) <= INDEPENDENT_REPLAY_SHORT_STEP_REVIEW_COUNT, "the catch-up does not end"
+        return original_stage(*stage_arguments)
+
+    with patch.object(token_operations, "apply_codex_session_lease_event",
+                      side_effect=independent_replay_mock_apply_into(applied)), \
+            patch("spendguard.manage.admission.admission_accessors.resolve_spend_event_retry_spool_durability",
+                  return_value=False), \
+            patch.object(ledger_deadletter, "lock_durable_promotion_targets", return_value=((), ())), \
+            patch.object(ledger_deadletter, "stage_and_commit_spend_deadletters", side_effect=counted_stage), \
+            independent_replay_one_row_steps():
+        drain_spend_deadletter_events([spool])
+    assert [event["thread_id"] for event in applied] == ["behind-temporary-reviews"]
+    assert [json.loads(line) for line in spool.read_text().splitlines()] == [INDEPENDENT_REPLAY_GAP] * 2
 
 
 if __name__ == "__main__":

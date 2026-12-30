@@ -24,8 +24,13 @@ from spendguard.store.money_ledger.ledger_writer import (
     LEDGER_DEADLETTER_LOCK_SUFFIX, LEDGER_DEADLETTER_SIDE_SUFFIX,
     LEDGER_DEADLETTER_SIDE_SEQUENCE_WIDTH,
 )
+from _deadletter_test_limits import (EVENT_THAT_MUST_COME_WAIT_S, use_unhurried_deadletter_steps,
+                                     use_unhurried_ledger_writes)
 
-EVENT_WAIT_SECONDS = 15.0
+use_unhurried_deadletter_steps()
+use_unhurried_ledger_writes()
+
+EVENT_WAIT_SECONDS = EVENT_THAT_MUST_COME_WAIT_S
 LEASE_WORKER_PID = 37
 LEASE_WORKER_BIRTH = 1.0
 LEASE_WORKER_VERSION = "fixture"
@@ -45,7 +50,7 @@ def test_deadletter_only_one_catchup_owner_enters_replay():
     spool = Path(config.HOME) / "owner-retry.jsonl"
     append_spend_deadletter_event(spool, {"realtime_log_gap": {"reason": "fixture"}})
 
-    def held_replay(paths, locks):
+    def held_replay(paths, locks, failed_lines):
         entered.set()
         assert release.wait(EVENT_WAIT_SECONDS)
         return {"committed": 0, "retained": 1, "promoted": 0, "errors": [], "retained_reasons": {}}
@@ -146,7 +151,7 @@ def test_deadletter_live_writer_enters_between_replay_steps():
     written = threading.Event()
     steps = []
 
-    def staged_step(paths, locks):
+    def staged_step(paths, locks, failed_lines):
         locks.enter_context(locked_spend_deadletter_path(spool))
         steps.append(paths)
         if len(steps) == 1:
