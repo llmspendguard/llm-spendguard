@@ -32,7 +32,6 @@ from .ledger import orchestrate_spend_deadletter_catchup, scan_last_spooled_leas
 LEDGER_DEADLETTER_UNTOUCHED_REASON = "drain step limit reached"
 
 
-
 def append_spend_deadletter_outcome_event(path, payload):
     """Journal under the catch-up owner's one outcome log for this list."""
     from .ledger_writer import append_locked_spend_deadletter_event
@@ -94,10 +93,6 @@ def lease_intent_waits_for_earlier_spooled_intent(payload, waiting_conversations
     # non-lease money records do not depend on that pending intent.
     conversation = lease_conversation_from_spend_deadletter_payload(payload)
     return conversation is not None and conversation in waiting_conversations
-
-
-
-
 
 
 def spend_deadletter_step_settings():

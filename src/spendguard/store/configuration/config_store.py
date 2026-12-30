@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import contextlib
 import datetime
+import errno
 import fcntl
 import json
 import math
@@ -1052,7 +1053,7 @@ def lane_queue_db_path():
 
 
 @contextlib.contextmanager
-def single_instance_lock(name):
+def single_instance_lock(name, *, path=None, directory=False):
     """NON-BLOCKING cross-process single-instance (mutex / count-1 semaphore) guard, held for the `with` body.
 
     flock(LOCK_EX|LOCK_NB) on HOME/<name>.lock: the FIRST process into the body holds it and yields True (proceed);
@@ -1063,24 +1064,29 @@ def single_instance_lock(name):
 
     This is the SSOT for process-singleton locking (e.g. `spendguard deploy`, whose two concurrent gate runs each
     spawn a full test suite and starve each other's CPU → the flaky-timeout failures). lane_queue's own
-    `_acquire_drain_lock` is the same mechanism specialised to the drain; this is the general, reusable form."""
+    `_acquire_drain_lock` is the same mechanism specialised to the drain; this is the general, reusable form.
+    An explicit path locks an existing file without creating it; directory=True opens an existing directory read-only."""
     try:
         import fcntl as _fcntl
     except ImportError as error:
         raise SingleInstanceLockUnavailableError("cross-process singleton locking requires fcntl.flock") from error
     try:
-        fd = os.open(str(HOME / f"{name}.lock"), os.O_CREAT | os.O_RDWR, 0o644)
+        lock_path = Path(path) if path is not None else HOME / f"{name}.lock"
+        flags = os.O_RDONLY if directory else (os.O_RDWR if path is not None else os.O_CREAT | os.O_RDWR)
+        fd = os.open(str(lock_path), flags, 0o644)
     except OSError as error:
         raise SingleInstanceLockUnavailableError(
-            f"cannot open singleton lockfile under configured spendguard home: {HOME}"
+            f"cannot open singleton lockfile: {lock_path}"
         ) from error
     try:
         _fcntl.flock(fd, _fcntl.LOCK_EX | _fcntl.LOCK_NB)
-    except OSError:
+    except OSError as error:
         try:
             os.close(fd)
         except OSError:
             pass
+        if path is not None and error.errno not in (errno.EAGAIN, errno.EACCES):
+            raise SingleInstanceLockUnavailableError(f"cannot lock singleton file: {lock_path}") from error
         yield False                                          # another instance holds it → caller must not start a 2nd
         return
     try:

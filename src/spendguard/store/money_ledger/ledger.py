@@ -38,7 +38,6 @@ from .ledger_schema_migrations import (own_spend_ledger_schema_reads, nano_schem
                                       ensure_ledger_utc_ms_column, LEDGER_OCCURRED_AT_UTC_MS_COLUMN,
                                       SPEND_EVENTS_OCCURRED_AT_UTC_MS_INDEX)
 from ...money_scale import NANO_USD_PER_USD, usd_to_nano_usd, nano_usd_to_usd, assert_nano_total_matches, real_usd_to_nano_usd
-from .ledger_deadletter_row_shapes import spend_deadletter_row_shape_reason
 
 getcontext().prec = 34   # ample for exact money arithmetic (28 is the default; money never needs more than this)
 
@@ -2224,6 +2223,8 @@ def spend_deadletter_review_health(retry_paths):
 
 def spend_deadletter_retention_reason(payload, retry_limit):
     """Name rows this reader will not replay; None means the row is replayable."""
+    from .ledger_deadletter_row_shapes import spend_deadletter_row_shape_reason
+
     shape_reason = spend_deadletter_row_shape_reason(payload)
     if shape_reason:
         return shape_reason

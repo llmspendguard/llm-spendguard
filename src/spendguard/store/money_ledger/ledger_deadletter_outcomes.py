@@ -37,20 +37,6 @@ LEDGER_RETAINED_EVIDENCE_DIGEST_FIELD = "evidence_digest"
 LEDGER_OUTCOME_TAIL_CHUNK_BYTES = 4096
 
 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 def digest_spend_deadletter_retained_evidence(reason, retained_lines):
     """Identify the complete retained evidence and its journaled reason."""
     # The digest covers every byte of every retained line. It is deliberately
@@ -132,14 +118,6 @@ def spend_deadletter_outcome_reason_counts(record):
     return {reason: record.get("count", 0)} if reason else {}
 
 
-
-
-
-
-
-
-
-
 def rotate_spend_deadletter_outcome_if_full(retry_path, max_bytes):
     """Stop live appends at a segment boundary while holding the spool lock."""
     # The spool lock is also the journal writer's exclusion lock. Rename and
@@ -200,8 +178,6 @@ def replace_changed_spend_deadletter_spool(replace_spool, retry_path, retained, 
     """Publish only when the staged spool differs from the locked original."""
     if retained != original_lines:
         replace_spool(retry_path, retained)
-
-
 
 
 def summarize_spend_deadletter_outcome_amounts(evidence):
