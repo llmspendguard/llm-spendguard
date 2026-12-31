@@ -784,9 +784,9 @@ BATCH_UNSERVED_LANE = "openai-batch"
 
 def known_unserved_reason(vendor, requested, target_lane=None, reasoning=None):
     """Return the catalog or lane fact that makes this request unservable, if known."""
-    from spendguard.store.reference_data import model_record, reference_data_accessors
+    from spendguard.store.reference_data import model_record, reference_data_accessors, resolve_lane_unserved_ids
 
-    bare = requested.split(":", 1)[-1]
+    bare = requested.removeprefix(f"{vendor}:")
     record = model_record(bare) or {}
     import datetime
     capabilities = record.get("capabilities") or {}
@@ -795,12 +795,14 @@ def known_unserved_reason(vendor, requested, target_lane=None, reasoning=None):
              capabilities["shutdown_date"] <= datetime.datetime.now(datetime.timezone.utc).date().isoformat()) or
             capabilities.get("served_successor_id")):
         return "retired"
-    if target_lane and bare in (reference_data_accessors.resolve_lane_unserved_ids(target_lane) or ()):
+    if target_lane and bare in (resolve_lane_unserved_ids(target_lane) or ()):
         return "not_served_on_lane"
-    if vendor == "gemini" and target_lane == "gemini":
+    if target_lane:
         listing = reference_data_accessors.resolve_lane_listing_model_ids(target_lane)
         if listing:
-            if resolve__compose_gemini_reasoning(bare, reasoning, listing=None) not in listing:
+            listed_id = (resolve__compose_gemini_reasoning(bare, reasoning, listing=None)
+                         if vendor == "gemini" and target_lane == "gemini" else bare)
+            if listed_id not in listing:
                 return "not_served_on_lane"
     if not target_lane and served_check(vendor, bare) == "stale":
         return "model_not_found"
@@ -903,11 +905,11 @@ def listed_substitute_candidates(vendor, requested, target_lane, reasoning):
     unserved = set(reference_data_accessors.resolve_lane_unserved_ids(target_lane) or [])
     candidates = sorted((set(reference_data_accessors.resolve_lane_model_ids(target_lane) or []) | declared)
                         - unserved - {None, ""})
-    if vendor != "gemini" or target_lane != "gemini":
-        return candidates
     listing = reference_data_accessors.resolve_lane_listing_model_ids(target_lane)
     if listing:
         candidates = sorted(set(listing) - unserved)
+    if vendor != "gemini" or target_lane != "gemini":
+        return candidates
     requested_tier = (reasoning if reasoning in _GEMINI_REASONING_TIERS else
                       _split_gemini_reasoning(requested)[1])
     if requested_tier:
@@ -930,18 +932,17 @@ def catalogued_served_successor(vendor, requested, target_lane, reasoning, candi
 
 def acceptance_lane_served_model(vendor, requested, lane):
     """Resolve a release check and its estimate to the same listed catalog successor, without a call."""
-    from spendguard.store.reference_data import resolve_lane_unserved_ids
-
     if not requested:
         return None, None
-    if requested not in (resolve_lane_unserved_ids(lane) or ()):
+    unserved_reason = known_unserved_reason(vendor, requested, target_lane=lane)
+    if not unserved_reason:
         return requested, None
     candidates = listed_substitute_candidates(vendor, requested, lane, None)
     successor = catalogued_served_successor(vendor, requested, lane, None, candidates)
     if successor not in candidates:
         return None, None
     reason = (f"replaced configured {vendor}:{requested} with {vendor}:{successor}: "
-              "the lane no longer lists the configured model")
+              f"{unserved_reason}; the lane no longer serves the configured model")
     return successor, reason
 
 

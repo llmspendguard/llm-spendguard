@@ -1,13 +1,26 @@
 """Durable servability mark expiry and audited transitions."""
 
 
-def expire_servability_marks(lane, int_config, provider_lanes, ttl_default):
+def mark_models_missing_from_listing(lane, models, references, execution_accessors):
+    """Retain rejections while a fresh listing omits their call identities.
+
+    Unknown listings add no evidence. Gemini uses the ordinary call's identity composer,
+    with listing validation suppressed so a dropped identity is evidence rather than an exception.
+    """
+    listing = references.resolve_lane_listing_model_ids(lane)
+    if not listing:
+        return set()
+    return {model for model in models
+            if (execution_accessors.resolve__compose_gemini_reasoning(model, None, listing=None)
+                if lane == "gemini" else model) not in listing}
+
+
+def expire_servability_marks(lane, int_config, provider_lanes, ttl_default, listing_retained_models):
     """Audit and clear expired marks; unknown timestamps remain marked for operator review."""
     from spendguard.store.call_corpus import resolve_calls_record_call
     from spendguard.store.reference_data import resolve_merge_lane_observation
 
-    active, expired = read_active_servability_marks(lane, int_config, ttl_default)
-    marks = {**active, **expired}
+    active, expired = read_active_servability_marks(lane, int_config, ttl_default, listing_retained_models)
     def audit_expired_mark(model, marked):
         if marked or model not in expired:
             raise RuntimeError("unexpected lane mark transition during expiry")
@@ -16,12 +29,28 @@ def expire_servability_marks(lane, int_config, provider_lanes, ttl_default):
                                          intent="spendguard:lane-unserved-expired", outcome="gate_refused",
                                          disposition_reason="mark TTL expired")
     if expired:
-        resolve_merge_lane_observation(lane, [], sorted(set(marks) - set(expired)),
+        resolve_merge_lane_observation(lane, [], sorted(active),
                                                   audit_transition=audit_expired_mark)
     return list(expired)
 
 
-def read_active_servability_marks(lane, int_config, ttl_default, *, marks=None):
+def servability_mark_timestamp_expiry(stamp, ttl):
+    """Interpret an observation timestamp; invalid or missing dates cannot authorize expiry.
+
+    Legacy naive timestamps describe UTC observations, rather than the host's local time.
+    The returned instant is evidence for the TTL rule only, not permission to clear a mark.
+    """
+    import datetime as dt
+    try:
+        marked = dt.datetime.fromisoformat(stamp)
+        if marked.tzinfo is None:
+            marked = marked.replace(tzinfo=dt.timezone.utc)
+        return marked + dt.timedelta(hours=ttl)
+    except (TypeError, ValueError):
+        return None
+
+
+def read_active_servability_marks(lane, int_config, ttl_default, listing_retained_models, *, marks=None):
     """Read the exact marks admission expires, without mutating the catalog."""
     import datetime as dt
     from spendguard.store.reference_data import resolve_lane_unserved_mark_times
@@ -34,13 +63,10 @@ def read_active_servability_marks(lane, int_config, ttl_default, *, marks=None):
     active, expired = {}, {}
     if marks is None:
         marks = resolve_lane_unserved_mark_times(lane)
+    retained = listing_retained_models(lane, marks)
     for model, stamp in marks.items():
-        try:
-            marked = dt.datetime.fromisoformat(stamp)
-            if marked.tzinfo is None:
-                marked = marked.replace(tzinfo=dt.timezone.utc)
-            expiry = marked + dt.timedelta(hours=ttl)
-        except (TypeError, ValueError):
+        expiry = servability_mark_timestamp_expiry(stamp, ttl)
+        if expiry is None or model in retained:
             active[model] = None
             continue
         (expired if expiry <= now else active)[model] = expiry.isoformat()
