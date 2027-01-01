@@ -440,7 +440,8 @@ def run_prompt(prompt, system=None, model=None, timeout=TIMEOUT_S, reasoning=Non
                                            antigravity_completed_response, decode_lane_completed_output)
     completed = decode_lane_completed_output(r)
     decoded = decode_result(completed.stdout)
-    result = {**antigravity_completed_response(completed, t0, decode_result, _usage_from_result, _error_result),
+    result = {**antigravity_completed_response(completed, t0, decode_result, _usage_from_result, _error_result,
+                                               agentic=agentic),
               "prompt_messages": messages}
     if schema_option_reason:
         result["schema_fallback_reason"] = schema_option_reason
@@ -450,14 +451,14 @@ def run_prompt(prompt, system=None, model=None, timeout=TIMEOUT_S, reasoning=Non
             result["vendor_turns"] = turns
     if result.get("error"):
         return result
-    cut_bytes = _agy_cut_byte_count((decoded or {}).get("conversation_id"))
+    cut_bytes = _agy_cut_byte_count(decoded.get("conversation_id"))
     if cut_bytes:
         sent_bytes = lane_health.prompt_byte_count(full)
         return lane_health.lane_prompt_cut_failure(
             result, "gemini", prompt, int(len(full) * max(0, sent_bytes - cut_bytes) / sent_bytes),
             f"{sent_bytes} bytes sent, and agy's own record of the conversation says it cut {cut_bytes} of them")
     if agentic:
-        return agent_turn_result(result, *antigravity_agentic_turn(_result_obj(completed.stdout)))
+        return agent_turn_result(result, *antigravity_agentic_turn(decoded))
     return result
 
 

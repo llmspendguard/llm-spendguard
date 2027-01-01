@@ -1047,12 +1047,11 @@ def _run_agentic_codex_exec_inner(prompt, system=None, model=None, timeout=TIMEO
             with open(output_path, encoding="utf-8") as output_stream:
                 answer = output_stream.read()
                 os.fsync(output_stream.fileno())
+        except FileNotFoundError:
+            answer = ""
         except OSError as error:
             return {"error": f"codex delegated execution produced no final-message file: {error}",
                     "execution_started": True, "thread": thread_id}
-        if not answer:
-            return {"error": "codex delegated execution produced an empty final message", "execution_started": True,
-                    "thread": thread_id}
         input_tokens, output_tokens = _usage_from_events(completed.stdout)
         from ...manage.token_operations import token_operations_accessors
         result = {"text": answer, "in_tok": input_tokens, "out_tok": output_tokens,

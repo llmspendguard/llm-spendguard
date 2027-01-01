@@ -333,13 +333,13 @@ def run_prompt(prompt, system=None, model=None, timeout=TIMEOUT_S, reasoning=Non
             return {"error": r.stderr or r.stdout or "kimi exited non-zero", "stderr": r.stderr,
                     "stdout": r.stdout, "exit_status": r.returncode}
         text = _kimi_assistant_text(r.stdout)
-        if not text.strip():
-            return {"error": "kimi produced no assistant message", "stdout": r.stdout, "stderr": r.stderr,
-                    "exit_status": r.returncode}
         result = {"text": text, "in_tok": len(full) // 4, "out_tok": len(text) // 4,   # est: the CLI returns no usage
                   "in_tok_basis": IN_TOK_SPENDGUARD_ESTIMATE,
                   "latency": time.monotonic() - t0, "error": None}
-        return agent_turn_result(result, *kimi_agentic_turn(r.stdout)) if agentic else result
+        if agentic:
+            return agent_turn_result(result, *kimi_agentic_turn(r.stdout))
+        return result if text.strip() else {"error": "kimi produced no assistant message", "stdout": r.stdout,
+                                            "stderr": r.stderr, "exit_status": r.returncode}
     finally:
         if tmpdir:
             try:

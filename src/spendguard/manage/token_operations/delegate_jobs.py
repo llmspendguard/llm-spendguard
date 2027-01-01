@@ -122,13 +122,30 @@ def validate_delegate_execution_result(execution, *, classification, estimate):
             return turn_rejection
     execution_error = execution.get("error")
     execution_text = execution.get("text")
-    if execution_error or not isinstance(execution_text, str) or not execution_text.strip():
+    agentic = classification.get("kind") == "agentic"
+    delivered_changes = (execution.get("worktree") or {}).get("changed_files")
+    empty_agent_delivery = agentic and not turn_rejection and bool(delivered_changes)
+    delivery_notes = []
+    if execution_error or (not empty_agent_delivery and
+                           (not isinstance(execution_text, str) or not execution_text.strip())):
         post_admission = execution.get("reason") in {
             DELEGATE_EXECUTION_POST_ADMISSION_FAILED, "broker_connection_lost_after_admission"}
+        started = (execution.get("execution_started") is True or "exit_status" in execution
+                   or execution.get("timed_out") is True or execution.get(AgentTurn.COMPLETION_FIELD) is not None)
         return {"reason": (DELEGATE_EXECUTION_POST_ADMISSION_FAILED if post_admission else
-                           DELEGATE_EXECUTION_REFUSED if execution_error else DELEGATE_EXECUTION_NO_RESULT),
-                "why": str(execution_error) if execution_error else "executor produced no final result"}
-    degraded_signal_lines, degraded_tool_payloads = extract_delegate_degraded_tool_lines(execution_text)
+                           DELEGATE_EXECUTION_REFUSED if execution_error and not started else
+                           DELEGATE_EXECUTION_POST_ADMISSION_FAILED if execution_error else DELEGATE_EXECUTION_NO_RESULT),
+                "why": (str(execution_error) if execution_error else
+                        "executor delivered neither closing text nor worktree changes" if agentic else
+                        "executor produced no final result")}
+    if empty_agent_delivery and (not isinstance(execution_text, str) or not execution_text.strip()):
+        execution["text"] = ""
+        delivery_notes.append("Agent gave no closing text; worktree changes were delivered.")
+    if agentic and execution.get(AgentTurn.DETAIL_FIELD):
+        delivery_notes.append(str(execution[AgentTurn.DETAIL_FIELD]))
+    if delivery_notes:
+        execution["delivery_note"] = " ".join(delivery_notes)
+    degraded_signal_lines, degraded_tool_payloads = extract_delegate_degraded_tool_lines(execution_text or "")
     if degraded_tool_payloads:
         return {"reason": DELEGATE_EXECUTION_DEGRADED_TOOL_ENVELOPE,
                 "why": ("delegated execution reported an unavailable required capability; "
@@ -496,7 +513,8 @@ def _complete_recovered_delegate_job_result(payload):
         return False
     execution = payload.get("execution")
     return (isinstance(execution, dict) and isinstance(execution.get("text"), str)
-            and bool(execution["text"].strip()) and isinstance(payload.get("receipt"), dict))
+            and bool(execution["text"].strip() or (execution.get("worktree") or {}).get("changed_files"))
+            and isinstance(payload.get("receipt"), dict))
 
 
 def _project_recovered_delegate_job_result(recovered):
@@ -521,13 +539,14 @@ def _project_recovered_delegate_job_result(recovered):
         nested_execution = result.get("execution")
         execution.update(nested_execution if isinstance(nested_execution, dict) else result)
     text = result if isinstance(result, str) else execution.get("text")
-    if not isinstance(text, str) or not text.strip():
+    if not isinstance(text, str) or not (text.strip() or (execution.get("worktree") or {}).get("changed_files")):
         return None
     receipt = (result.get("receipt") if isinstance(result, dict) and isinstance(result.get("receipt"), dict)
                else {"status": DELEGATE_JOB_RECEIPT_UNAVAILABLE_STATUS,
                      "reason": DELEGATE_JOB_RECOVERED_RECEIPT_NOTE})
     return {"status": DELEGATE_JOB_EXECUTED_STATUS,
             "execution": {**execution, "text": text},
+            "changed_files": (execution.get("worktree") or {}).get("changed_files", []),
             "receipt": receipt,
             "recovery": {"result_source": recovered.get("result_source") or DELEGATE_JOB_RECOVERED_RESULT_SOURCE,
                          "receipt": (DELEGATE_JOB_RECOVERED_RECEIPT_NOTE

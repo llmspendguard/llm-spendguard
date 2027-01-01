@@ -9,7 +9,6 @@ from contextlib import ExitStack
 import base64
 from datetime import datetime, timedelta, timezone
 import hashlib
-import itertools
 from http import HTTPStatus
 import json
 import os
@@ -51,8 +50,7 @@ ACCEPTANCE_RECORDED_REASONING_OUTPUT_TOKENS = 11176
 ACCEPTANCE_ORDINARY_REASONING_OUTPUT_TOKENS = 5000
 ACCEPTANCE_PRICE_TEST_SPREAD_FACTOR = 2
 ACCEPTANCE_STANDIN_TOKENIZER = "cl100k_base"
-ACCEPTANCE_SUM_FIRST_OPERAND = 4321
-ACCEPTANCE_SUM_SECOND_OPERAND = 5678
+ACCEPTANCE_ROUTE_ECHO_MARKER = 4321
 # The stand-in package keeps the promise: it answers everywhere. The marker module exists only in the working tree.
 STANDIN_ANSWERING_CHECKS = '''
 import importlib.util
@@ -477,17 +475,16 @@ def prompt_marker(prompt):
     return prompt.splitlines()[-1]
 
 
-def test_one_line_answers_are_judged_by_route_and_sum(_folder):
+def test_one_line_answers_are_judged_by_route_and_exact_echo(_folder):
     from spendguard.manage.admission import LaneUnavailableRefusal
 
     def refuse(_prompt):
         raise LaneUnavailableRefusal("held back by the host")
-    answer = str(ACCEPTANCE_SUM_FIRST_OPERAND + ACCEPTANCE_SUM_SECOND_OPERAND)
+    answer = str(ACCEPTANCE_ROUTE_ECHO_MARKER)
     expected = {"passed": lambda _prompt: {"text": answer}, "failed": lambda _prompt: {"text": "ok"},
                 "not_evaluated": refuse}
     with patch("random.SystemRandom") as random_source:
-        random_source.return_value.randint.side_effect = itertools.cycle((ACCEPTANCE_SUM_FIRST_OPERAND,
-                                                                          ACCEPTANCE_SUM_SECOND_OPERAND))
+        random_source.return_value.randint.return_value = ACCEPTANCE_ROUTE_ECHO_MARKER
         for status, reply in expected.items():
             assert measure_with_standin_route("check_route_answers", lane_request(), reply)["state"] == status
         for wrong in ({"error": "boom"}, {"text": " "}, {"executor": "another-lane"}):
@@ -529,7 +526,7 @@ def test_a_long_call_records_the_deadline_estimate_and_complete_reply(_folder):
     with patch("random.SystemRandom") as random_source, \
             patch("spendguard.analyze.measurement.reliability.time",
                   SimpleNamespace(monotonic=iter((0, 301)).__next__)):
-        random_source.return_value.randint.return_value = ACCEPTANCE_SUM_FIRST_OPERAND
+        random_source.return_value.randint.return_value = ACCEPTANCE_ROUTE_ECHO_MARKER
         success = measured(whole)
     assert success["state"] == "passed" and success["evidence"]["duration_estimate_s"] == 300
     assert success["evidence"]["deadline_grace_s"] == 60 and "overrun_s" in success["evidence"]
@@ -1045,11 +1042,11 @@ def test_metered_acceptance_bounds_actual_prompts_and_prefers_vendor_default(_fo
             continue
         model = estimate["model"].split(":", 1)[1]
         def standin_call(_request, prompt):
-            return {"text": str(ACCEPTANCE_SUM_FIRST_OPERAND + ACCEPTANCE_SUM_SECOND_OPERAND),
+            return {"text": str(ACCEPTANCE_ROUTE_ECHO_MARKER),
                     "error": None, "served_by_metered_api": True,
                     "in_tok": len(tokenizer.encode(prompt)), "out_tok": 1}, None
         with patch("random.SystemRandom") as random_source, patch.object(reliability, "_call_acceptance_route", standin_call):
-            random_source.return_value.randint.side_effect = (ACCEPTANCE_SUM_FIRST_OPERAND, ACCEPTANCE_SUM_SECOND_OPERAND)
+            random_source.return_value.randint.return_value = ACCEPTANCE_ROUTE_ECHO_MARKER
             measured = reliability.check_route_answers({"route_kind": row["route_kind"], "route": row["route"]})
         assert measured["state"] == "passed" and measured["evidence"]["in_tok"] > 0
         assert estimate["max_input_tokens"] >= measured["evidence"]["in_tok"], row
@@ -1367,7 +1364,7 @@ ACCEPTANCE_CASES = (
     test_unknown_prices_are_conservative_and_a_broken_row_stays_local,
     test_rows_come_from_the_registries,
     test_python_edges_come_from_the_declared_range,
-    test_one_line_answers_are_judged_by_route_and_sum,
+    test_one_line_answers_are_judged_by_route_and_exact_echo,
     test_a_long_prompt_answered_without_its_end_fails,
     test_a_long_call_records_the_deadline_estimate_and_complete_reply,
     test_an_agent_that_exits_cleanly_without_a_change_fails,

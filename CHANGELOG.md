@@ -13,6 +13,10 @@ All notable changes to **llm-spendguard**. Format loosely follows Keep a Changel
   no record is deleted.
 
 ### Fixed
+- **An agent job that made its edits is finished, also when it ends without a closing text.** It was called refused. Actions
+  the agent was not allowed to take are named in the result, and only a job that never started is called refused.
+- **The release check asks each route for an exact echo** and keeps the expected value with the record, so a model's
+  arithmetic no longer decides whether a route works.
 - **Use-log records survive rotation races.** Appends retry when the live file changes, and readers rescan when an archive changes during the read.
 - **A plan model the vendor no longer lists keeps going to its successor.** The note that a plan does not offer a model no
   longer expires while the vendor's current list still leaves the model out. Ordinary calls, estimates and the release
