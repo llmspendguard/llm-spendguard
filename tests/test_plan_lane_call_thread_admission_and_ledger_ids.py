@@ -174,7 +174,9 @@ def fake_plan_lane_transports():
             (vendor_call, "served_substitute", lambda provider, model, **kwargs: (model, None)),
             (vendor_call, "known_unserved_reason", lambda *args, **kwargs: None),
             (reference_data_accessors, "resolve_lane_listing_model_ids", lambda lane: [
-                LANE_MODELS["gemini"].split(":", 1)[1] + "-" + tier for tier in ("low", "medium", "high")
+                model + "-" + tier
+                for model in (LANE_MODELS["gemini"].split(":", 1)[1], *EXPIRED_MARK_MODELS)
+                for tier in ("low", "medium", "high")
             ] if lane == FIRST_LANE else None),
             (reference_data_accessors, "resolve_request_lane_listing_refresh", lambda *args, **kwargs: None),
             (lane_catalog, "lanes", lambda: [FIRST_LANE, SECOND_LANE]),

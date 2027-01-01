@@ -470,10 +470,26 @@ def persist_structured_lane_rejection(lane, model, result, providers, window_hou
 _LANE_MARK_TTL_HOURS_DEFAULT = 48
 
 
+def unlisted_servability_mark_models(lane, models):
+    """Read current listing evidence through the servability module's established dependencies.
+
+    Admission and read-only route reports both use this evidence. The evidence reader
+    receives accessors rather than importing them across domain boundaries.
+    """
+    from ._lane_servability_evidence import mark_models_missing_from_listing
+    from ...store.reference_data import reference_data_accessors
+    return mark_models_missing_from_listing(lane, models, reference_data_accessors, _execution_accessors)
+
+
 def expire_lane_unserved_marks(lane):
-    """Audit and clear expired marks; unknown timestamps remain marked for operator review."""
+    """Audit expiry unless a fresh listing still omits the marked model's call identity.
+
+    A current omission supplies rejection evidence regardless of the original mark's age.
+    Unknown listings retain the timestamp TTL rule; unknown timestamps remain marked.
+    """
     from ._lane_servability_evidence import expire_servability_marks
-    return expire_servability_marks(lane, _int_cfg, _servability_provider_lanes, _LANE_MARK_TTL_HOURS_DEFAULT)
+    return expire_servability_marks(lane, _int_cfg, _servability_provider_lanes, _LANE_MARK_TTL_HOURS_DEFAULT,
+                                    unlisted_servability_mark_models)
 
 
 def audit_merge_lane_marks(lane, served, rejected, asof=None, *, basis=None, listing_ids=None):

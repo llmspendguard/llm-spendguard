@@ -474,7 +474,7 @@ def measure_with_standin_route(check, request, reply, **patches):
 
 
 def prompt_marker(prompt):
-    return prompt.split()[-1]
+    return prompt.splitlines()[-1]
 
 
 def test_one_line_answers_are_judged_by_route_and_sum(_folder):

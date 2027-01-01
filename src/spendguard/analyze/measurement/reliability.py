@@ -1658,7 +1658,7 @@ def _call_acceptance_route(request, prompt):
         from ...store.reference_data import lane_spec, route_lane_base
         from spendguard.generate.execution import acceptance_lane_served_model
         provider, requested_model = lane_spec(route)["provider"], route_lane_base(route)
-        model, _replacement_reason = acceptance_lane_served_model(provider, requested_model, route)
+        model, replacement_reason = acceptance_lane_served_model(provider, requested_model, route)
         options.update(executor=route, no_metered_fallback=True, no_substitution=True)
         missing = (f"unserved model on this lane: {requested_model}" if requested_model and not model else
                    f"no default model is configured for {route}")
@@ -1666,6 +1666,7 @@ def _call_acceptance_route(request, prompt):
         key_name = _execution_accessors.PROVIDERS[route]["key_env"]
         provider, model = route, acceptance_provider_model(route) if config.api_key(key_name) else None
         requested_model = model
+        replacement_reason = None
         options.update(metered_only=True, retries=ACCEPTANCE_SINGLE_SEND_RETRIES,
                        no_substitution=True, base_fallback=False,
                        _conn_tries=ACCEPTANCE_SINGLE_SEND_RETRIES, _coalesce_eligible=False)
@@ -1680,9 +1681,9 @@ def _call_acceptance_route(request, prompt):
         else:
             result = _execution_accessors.resolve_call(f"{provider}:{model}", prompt, **options)
         return {**result, "requested_model": f"{provider}:{requested_model}",
-                "used_model": f"{provider}:{model}"}, None
+                "used_model": f"{provider}:{model}", "model_replacement_reason": replacement_reason}, None
     except LaneUnavailableRefusal as refusal:
-        return None, f"this host does not use {route}: {refusal}"
+        return None, f"{route} could not serve {provider}:{model}: {refusal}"
 
 
 def _acceptance_route_problem(request, result):
@@ -1701,7 +1702,7 @@ def _acceptance_route_problem(request, result):
 def _acceptance_call_evidence(result):
     return {key: result.get(key) for key in ("model", "executor", "in_tok", "out_tok", "latency", "error", "error_type",
                                             "reason", "finish_reason", "prompt_consumption", "in_tok_basis",
-                                            "requested_model", "used_model")}
+                                            "requested_model", "used_model", "model_replacement_reason")}
 
 
 def _acceptance_outcome(problem, detail, evidence):
@@ -1710,6 +1711,10 @@ def _acceptance_outcome(problem, detail, evidence):
 
 def _acceptance_reply_outcome(request, result, problem, detail, evidence, *, evaluated=True, keep_reply=False):
     """Keep selected replies in the private run record, never in the returned row or tag."""
+    if result.get("model_replacement_reason"):
+        detail = f"{detail}; {result['model_replacement_reason']}"
+        if problem:
+            problem = f"{problem}; {result['model_replacement_reason']}"
     if problem or not evaluated or keep_reply:
         reply = result.get("text") or ""
         if reply and request.get("record_directory"):
@@ -1766,9 +1771,16 @@ def _refused_before_the_call(request, prompt, result):
     return bool(result.get("error")) and not fits
 
 
+ACCEPTANCE_END_MARKER_ENTROPY_BITS = 40
+
+
 def check_long_prompt_arrives_whole(request):
     """A long prompt is answered from its last line, or refused before the call; never answered without its end."""
-    marker = _acceptance_marker()
+    import math
+    import secrets
+    # Reuse the declared common-word alphabet; independent draws supply at least the required entropy.
+    word_count = math.ceil(ACCEPTANCE_END_MARKER_ENTROPY_BITS / math.log2(len(ACCEPTANCE_NUMBER_UNITS)))
+    marker = " ".join(secrets.choice(ACCEPTANCE_NUMBER_UNITS) for _ in range(word_count))
     prompt = _long_acceptance_prompt(request["arguments"]["prompt_characters"], marker)
     result, unavailable = _call_acceptance_route(request, prompt)
     if unavailable:
@@ -1777,7 +1789,7 @@ def check_long_prompt_arrives_whole(request):
     if not result.get("text") and _refused_before_the_call(request, prompt, result):
         return _acceptance_outcome(None, f"refused before the call: {result['error']}", evidence)
     problem = _acceptance_route_problem(request, result)
-    if not problem and marker not in result["text"]:
+    if not problem and " ".join(result["text"].casefold().split()) != marker:
         problem = "answered without the marker on the prompt's last line"
     if not problem and result.get("prompt_consumption") == request["uses"]["not_consumed_whole"]:
         problem = "the vendor's token count says the prompt was not consumed whole"

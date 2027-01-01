@@ -135,12 +135,13 @@ def _strict_servability_mark_times(lane):
 def _exact_route_active_mark(lane, provider, model):
     """Use admission's expiry calculation without performing its audited writes."""
     from ._lane_servability_evidence import read_active_servability_marks
-    from .lane_servability import _int_cfg, _LANE_MARK_TTL_HOURS_DEFAULT
+    from .lane_servability import _int_cfg, _LANE_MARK_TTL_HOURS_DEFAULT, unlisted_servability_mark_models
     from spendguard.store.reference_data import route_lane_base
 
     try:
         marks = _strict_servability_mark_times(lane)
-        active, _ = read_active_servability_marks(lane, _int_cfg, _LANE_MARK_TTL_HOURS_DEFAULT, marks=marks)
+        active, _ = read_active_servability_marks(lane, _int_cfg, _LANE_MARK_TTL_HOURS_DEFAULT,
+                                                 unlisted_servability_mark_models, marks=marks)
     except Exception as exc:
         from spendguard.analyze.cost_estimation import stop_or_locked
         if stop_or_locked(exc):

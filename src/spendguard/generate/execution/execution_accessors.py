@@ -55,7 +55,7 @@ def resolve_unlisted_gemini_tier(base, requested_tier, composed, served, success
                       f"at {selected_tier} instead.", UserWarning, stacklevel=2)
         return selected
     from spendguard.manage.admission import LaneUnavailableRefusal
-    remedy = (f" Catalogued successor: {successor_id}; select it explicitly."
+    remedy = (f" Catalogued successor: {successor_id}; this request forbids model substitution."
               if successor_id else " No catalogued successor; select a served lane model.")
     raise LaneUnavailableRefusal(f"Gemini lane does not list composed model {composed!r}." + remedy)
 
