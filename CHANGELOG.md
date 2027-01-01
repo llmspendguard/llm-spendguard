@@ -14,6 +14,9 @@ All notable changes to **llm-spendguard**. Format loosely follows Keep a Changel
 
 ### Fixed
 - **Use-log records survive rotation races.** Appends retry when the live file changes, and readers rescan when an archive changes during the read.
+- **A plan model the vendor no longer lists keeps going to its successor.** The note that a plan does not offer a model no
+  longer expires while the vendor's current list still leaves the model out. Ordinary calls, estimates and the release
+  check use the same answer.
 - **A stuck call no longer holds up a bulk job.** Its worker is replaced, and a task's clock starts when a worker takes it.
 - **A paid bulk job with a dollar cap always ends.** When the rest of the cap cannot pay for the next call, the job stops
   and names the cap, the amount used and the estimate that did not fit.
