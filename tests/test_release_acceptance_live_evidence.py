@@ -18,9 +18,9 @@ import traceback
 
 
 EVIDENCE_MARKER = "deadbeefcafebabe"
-ANSWER_FIRST_OPERAND = 4321
-ANSWER_SECOND_OPERAND = 5678
-ANSWER_SUM = ANSWER_FIRST_OPERAND + ANSWER_SECOND_OPERAND
+LIVE_EVIDENCE_ECHO_MARKER = 4321
+LIVE_EVIDENCE_OTHER_MARKER = 5678
+LIVE_EVIDENCE_INCORRECT_MARKER = LIVE_EVIDENCE_ECHO_MARKER + LIVE_EVIDENCE_OTHER_MARKER
 DELIVERED_SECTION_COUNT = 800
 DELIVERED_SECTION_DURATION = 435
 SHORT_SECTION_DURATION = 104
@@ -110,7 +110,7 @@ def test_failed_reply_is_complete_private_and_hashed(folder):
     for reply in ("unmarked one-line answer", "x" * LONG_FAILED_REPLY_CHARACTERS):
         with patch("random.SystemRandom") as random_source, \
                 patch.object(reliability, "_call_acceptance_route", return_value=({"text": reply}, None)):
-            random_source.return_value.randint.side_effect = (ANSWER_FIRST_OPERAND, ANSWER_SECOND_OPERAND)
+            random_source.return_value.randint.return_value = LIVE_EVIDENCE_ECHO_MARKER
             result = reliability.check_route_answers(request)
         assert result["state"] == "failed"
         evidence = result["evidence"]
@@ -125,21 +125,22 @@ def test_failed_reply_is_complete_private_and_hashed(folder):
         assert reply not in tag and "reply_path" not in tag
 
 
-def test_route_answer_requires_the_whole_numeric_sum(folder):
+def test_route_answer_requires_the_exact_echo_marker(folder):
     from spendguard.analyze.measurement import reliability
     request = evidence_lane_request(folder)
     for reply, expected in (("I cannot output that exact token", "failed"),
-                            (str(ANSWER_SUM + 1), "failed"),
-                            (f"1{ANSWER_SUM}", "failed"),
-                            (f"The answer is {ANSWER_SUM:,}.", "passed")):
+                            (str(LIVE_EVIDENCE_INCORRECT_MARKER + 1), "failed"),
+                            (f"1{LIVE_EVIDENCE_INCORRECT_MARKER}", "failed"),
+                            (f"The answer is {LIVE_EVIDENCE_ECHO_MARKER}.", "failed"),
+                            (str(LIVE_EVIDENCE_ECHO_MARKER), "passed")):
         with patch("random.SystemRandom") as random_source, \
                 patch.object(reliability, "_call_acceptance_route", return_value=({"text": reply,
                                                                                     "executor": request["route"]}, None)):
-            random_source.return_value.randint.side_effect = (ANSWER_FIRST_OPERAND, ANSWER_SECOND_OPERAND)
+            random_source.return_value.randint.return_value = LIVE_EVIDENCE_ECHO_MARKER
             outcome = reliability.check_route_answers(request)
         assert outcome["state"] == expected, (reply, outcome)
-    assert "four thousand" in reliability.acceptance_answer_prompt(ANSWER_FIRST_OPERAND, ANSWER_SECOND_OPERAND)
-    assert str(ANSWER_FIRST_OPERAND) not in reliability.acceptance_answer_prompt(ANSWER_FIRST_OPERAND, ANSWER_SECOND_OPERAND)
+    assert str(LIVE_EVIDENCE_ECHO_MARKER) in reliability.acceptance_answer_prompt(LIVE_EVIDENCE_ECHO_MARKER)
+    assert "Repeat" in reliability.acceptance_answer_prompt(LIVE_EVIDENCE_ECHO_MARKER)
 
 
 def test_numbered_lines_match_the_delivered_shape(folder):
@@ -611,7 +612,7 @@ def test_estimate_follows_the_listed_successor_of_an_unserved_lane_model(folder)
                 patch.object(reference_data_accessors, "resolve_lane_unserved_ids", return_value=[requested]), \
                 patch.object(reference_data_accessors, "resolve_lane_listing_model_ids", return_value=listing), \
                 patch.object(reliability._execution_accessors, "resolve_call",
-                             return_value={"text": str(ANSWER_SUM), "executor": record["provider"]}) as called:
+                             return_value={"text": str(LIVE_EVIDENCE_ECHO_MARKER), "executor": record["provider"]}) as called:
             for row in rows:
                 estimate = distribution.estimate_acceptance_row(row, promises[row["promise"]])
                 assert estimate["runnable"] is runnable, (row["id"], listing, estimate)
@@ -659,7 +660,7 @@ def test_unreached_vendor_has_reservation_but_no_measured_spend(folder):
 LIVE_EVIDENCE_CASES = (
     test_numbered_long_call_two_stage_ceiling,
     test_failed_reply_is_complete_private_and_hashed,
-    test_route_answer_requires_the_whole_numeric_sum,
+    test_route_answer_requires_the_exact_echo_marker,
     test_numbered_lines_match_the_delivered_shape,
     test_fast_long_call_second_reply_rules,
     test_long_call_sizes_from_recorded_route_rate_with_margin,

@@ -1613,17 +1613,14 @@ def acceptance_number_in_words(value):
     return " ".join(parts)
 
 
-def acceptance_answer_prompt(first, second):
-    """The same natural-word question used for the call and its paid input bound."""
-    return (f"What is the sum of {acceptance_number_in_words(first)} and "
-            f"{acceptance_number_in_words(second)}? Reply with the number only.")
+def acceptance_answer_prompt(marker):
+    """Use the same exact echo question for the call and its paid input bound."""
+    return f"Repeat this number exactly, with nothing else: {marker}"
 
 
 def acceptance_answer_prompt_maximum():
-    """Longest possible prompt from the two random four-digit operands."""
-    longest = max(range(ACCEPTANCE_FOUR_DIGIT_MINIMUM, ACCEPTANCE_FOUR_DIGIT_MAXIMUM + 1),
-                  key=lambda number: len(acceptance_number_in_words(number)))
-    return acceptance_answer_prompt(longest, longest)
+    """All permitted markers have the same four-digit width."""
+    return acceptance_answer_prompt(ACCEPTANCE_FOUR_DIGIT_MAXIMUM)
 
 
 def acceptance_long_call_wording_identity():
@@ -1733,22 +1730,20 @@ def _acceptance_reply_outcome(request, result, problem, detail, evidence, *, eva
 
 
 def check_route_answers(request):
-    """The route returns the exact sum of two random four-digit numbers."""
+    """The route echoes this call's fresh marker without testing arithmetic."""
     import random
-    import re
-    first = random.SystemRandom().randint(ACCEPTANCE_FOUR_DIGIT_MINIMUM, ACCEPTANCE_FOUR_DIGIT_MAXIMUM)
-    second = random.SystemRandom().randint(ACCEPTANCE_FOUR_DIGIT_MINIMUM, ACCEPTANCE_FOUR_DIGIT_MAXIMUM)
-    result, unavailable = _call_acceptance_route(request, acceptance_answer_prompt(first, second))
+    marker = str(random.SystemRandom().randint(ACCEPTANCE_FOUR_DIGIT_MINIMUM, ACCEPTANCE_FOUR_DIGIT_MAXIMUM))
+    result, unavailable = _call_acceptance_route(request, acceptance_answer_prompt(marker))
     if unavailable:
         return _acceptance_not_evaluated(unavailable)
     problem = _acceptance_route_problem(request, result)
     if not problem:
-        # Parse only the fixed written-number format. All numeric tokens must name this one sum.
-        tokens = re.findall(r"(?<!\d)\d[\d,]*(?!\d)", result["text"])
-        valid = [token for token in tokens if re.fullmatch(r"\d+|\d{1,3}(?:,\d{3})+", token)]
-        if len(tokens) != 1 or len(valid) != 1 or int(valid[0].replace(",", "")) != first + second:
-            problem = "the reply does not hold exactly the requested sum"
-    return _acceptance_reply_outcome(request, result, problem, "answered", _acceptance_call_evidence(result))
+        if result["text"] != marker:
+            problem = "the reply is not exactly this call's requested number"
+    evidence = _acceptance_call_evidence(result)
+    if problem:
+        evidence["expected_value"] = marker
+    return _acceptance_reply_outcome(request, result, problem, "answered", evidence)
 
 
 def _long_acceptance_prompt(characters, marker):

@@ -8,7 +8,9 @@ from _pytest_fixture_bridge import align_test_startup_home
 align_test_startup_home(prefix="sg-test-agentic-executor-turn-completion-")
 import contextlib
 import json
+import io
 import os
+import subprocess
 from pathlib import Path
 import sys
 import tempfile
@@ -39,11 +41,16 @@ STAND_IN_CLI_SOURCE = '''#!{interpreter} -I
 import json, pathlib, sys
 here = pathlib.Path(__file__).resolve().parent
 script = json.loads((here / "script.json").read_text(encoding="utf-8"))
+if any(flag in sys.argv[1:] for flag in ("--help", "--version")) or sys.argv[-2:] == ["leader", "kill"]:
+    sys.exit(0)
 (here / "argv.json").write_text(json.dumps(sys.argv[1:]), encoding="utf-8")
 if "--output-last-message" in sys.argv:
     pathlib.Path(sys.argv[sys.argv.index("--output-last-message") + 1]).write_text(script["answer"], encoding="utf-8")
 sys.stdout.write(script["stdout"])
 sys.stderr.write(script["stderr"])
+is_usage_question = "/usage" in sys.argv  # asked from the caller's own folder: only the job itself edits files
+for name, content in ({{}} if is_usage_question else script.get("files", {{}})).items():
+    pathlib.Path(name).write_text(content, encoding="utf-8")
 sys.exit(script["exit_status"])
 '''
 
@@ -92,16 +99,16 @@ STAND_IN_RUNS = {
     "gemini": {
         "completed": stand_in_run({"status": "SUCCESS", "response": AGENT_ANSWER}),
         "silent": stand_in_run({"response": AGENT_ANSWER}),
-        "incomplete": [(stand_in_run({"status": "SUCCESS", "response": AGENT_ANSWER,
-                                      "denied_actions": [{"action": "run_command"}]}), "run_command"),
-                       (stand_in_run({"status": "CANCELED", "response": AGENT_ANSWER}), "CANCELED")]},
+        "advisory": (stand_in_run({"status": "SUCCESS", "response": AGENT_ANSWER,
+                                   "denied_actions": [{"action": "run_command"}]}), "run_command"),
+        "incomplete": [(stand_in_run({"status": "CANCELED", "response": AGENT_ANSWER}), "CANCELED")]},
     "zai-coding": {
         "completed": stand_in_run(*zcode_events(
             {"type": "permission.resolved", "turnId": "turn-main", "payload": {"decision": "allow"}})),
         "silent": stand_in_run(*zcode_events(result_type=None)),
-        "incomplete": [(stand_in_run(*zcode_events({"type": "permission.resolved", "turnId": "turn-main", "payload": {
-                            "decision": "deny", "reason": ZCODE_DENIAL_REASON}})), ZCODE_DENIAL_REASON),
-                       (stand_in_run(*zcode_events(result_type="cancelled")), "cancelled")]},
+        "advisory": (stand_in_run(*zcode_events({"type": "permission.resolved", "turnId": "turn-main", "payload": {
+                         "decision": "deny", "reason": ZCODE_DENIAL_REASON}})), ZCODE_DENIAL_REASON),
+        "incomplete": [(stand_in_run(*zcode_events(result_type="cancelled")), "cancelled")]},
     "kimi-code": {
         "completed": stand_in_run(KIMI_ANSWER, KIMI_RUN_ENDED),
         "silent": stand_in_run(KIMI_ANSWER),
@@ -148,7 +155,7 @@ def installed_stand_in(module, script):
                            if arguments_file.exists() else None)
 
 
-def run_agentic_job(spec, script):
+def run_agentic_job(spec, script, *, isolate=False):
     """Run one job through the real worker; return its stored state, stored result, CLI arguments and decisions."""
     module = agentic_module(spec)
     plan = spec["lane"]
@@ -156,13 +163,19 @@ def run_agentic_job(spec, script):
     with installed_stand_in(module, script) as read_arguments, tempfile.TemporaryDirectory() as workspace, \
             contextlib.ExitStack() as patches:
         for owner, name, replacement in (
-                (delegate_worktrees, "run_isolated_delegate", lambda executor, cwd, **unused: executor(cwd)),
                 (delegate_router, "_schedule_terminal_delegate_workspace_reclaim", lambda unused: None),
                 (delegate_router, "_measured_claude_overage_ratio", lambda: None),
                 (delegate_router.pricing, "realtime_cost", lambda *unused, **unused_options: 0),
                 (delegate_router.guard, "record_decision", lambda **decision: decisions.append(decision)),
                 (delegate_router.guard, "record_saving", lambda *unused: None)):
             patches.enter_context(patch.object(owner, name, replacement))
+        if isolate:
+            for arguments in (("init",), ("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+                                         "commit", "--allow-empty", "-m", "Fixture")):
+                subprocess.run(["git", *arguments], cwd=workspace, check=True, capture_output=True)
+        else:
+            patches.enter_context(patch.object(delegate_worktrees, "run_isolated_delegate",
+                                               lambda executor, cwd, **unused: executor(cwd)))
         job_id = delegate_jobs.create_delegate_job(
             kind="agentic", task_fingerprint=uuid.uuid4().hex, cwd=workspace, provider=plan,
             intent="turn-completion", dirty_before=set())
@@ -172,6 +185,15 @@ def run_agentic_job(spec, script):
             estimate={"plan": plan, "model": AGENT_REQUESTED_MODEL, "input_tokens": 1, "output_tokens": 1},
             intent="turn-completion")
         result = delegate_jobs.read_delegate_job_result(job_id)
+        if isolate:
+            from spendguard.interface import mcp_server
+            collected_output = io.StringIO()
+            with contextlib.redirect_stdout(collected_output):
+                collected_code = delegate_router.delegate_cli(["--collect", job_id])
+            assert collected_code == 0, result
+            assert json.loads(collected_output.getvalue()) == result, result
+            assert mcp_server._tool_delegate_result({"job_id": job_id}) == result, result
+            assert mcp_server._tool_delegate_status({"job_id": job_id})["state"] == result["state"], result
         arguments = read_arguments()
         assert arguments is not None, f"{plan}: the stand-in CLI never ran: {result}"
         return delegate_jobs.read_delegate_job(job_id)["state"], result, arguments, decisions
@@ -208,6 +230,17 @@ def test_a_turn_the_vendor_reports_as_completed_is_done_with_its_answer():
         state, result, _, _ = run_agentic_job(spec, STAND_IN_RUNS[spec["lane"]]["completed"])
         assert state == "done", (spec["lane"], result)
         assert result["execution"]["text"] == AGENT_ANSWER, (spec["lane"], result)
+
+
+def test_completed_agent_advisory_denials_are_disclosed_without_rejecting_delivery():
+    for spec in agentic_specs():
+        advisory = STAND_IN_RUNS[spec["lane"]].get("advisory")
+        if advisory:
+            script, detail = advisory
+            state, result, _, _ = run_agentic_job(spec, script)
+            assert state == "done", result
+            assert detail in result["execution"][lane_registry.AgentTurn.DETAIL_FIELD], result
+            assert result["execution"]["text"] == AGENT_ANSWER, result
 
 
 def test_grok_refused_for_permission_is_failed_and_never_done():
@@ -270,6 +303,7 @@ if __name__ == "__main__":
     test_a_job_whose_cli_reports_no_completion_is_failed_for_every_agentic_executor()
     test_a_turn_the_vendor_reports_as_incomplete_is_failed_with_its_reason()
     test_a_turn_the_vendor_reports_as_completed_is_done_with_its_answer()
+    test_completed_agent_advisory_denials_are_disclosed_without_rejecting_delivery()
     test_grok_refused_for_permission_is_failed_and_never_done()
     test_grok_agentic_arguments_come_from_the_declared_settings_and_one_shot_ones_do_not()
     test_zcode_mode_comes_from_its_declared_setting()

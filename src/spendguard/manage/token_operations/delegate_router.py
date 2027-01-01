@@ -559,9 +559,9 @@ def _assemble_delegate_execution_result(execution, *, result, classification, es
     rejection = validate_delegate_execution_result(
         execution, classification=classification, estimate=estimate)
     if rejection:
-        return {**result, "status": "error", "execution": execution, **rejection}
+        return {**result, "status": "error", "execution": execution, "changed_files": changed_files, **rejection}
     degraded_signal_lines, degraded_tool_payloads = _delegate_job_contract.extract_delegate_degraded_tool_lines(
-        execution["text"])
+        execution.get("text") or "")
     actual_in = int(execution.get("in_tok") or estimate["input_tokens"])
     actual_out = int(execution.get("out_tok") or estimate["output_tokens"])
     spec = lane_registry.lane_spec(estimate["plan"])
