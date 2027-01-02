@@ -41,6 +41,9 @@ class OfflinePool:
         self.starts += 1
         return object()
 
+    def pool_start_warming(self):
+        self.starts += 1
+
     def running(self):
         return False
 
@@ -184,7 +187,11 @@ with tempfile.TemporaryDirectory(prefix="sg-codex-client-plist-") as client_root
             missing_socket_client = codex_daemon_broker._CodexDaemonBroker(OfflinePool())
             missing_socket_client._become_owner_if_available = lambda: False
             missing_socket_client._call_owner = lambda *args, **kwargs: None
-            missing_socket_client.broker_run_warm("offline client fixture")
+            with (patch.object(missing_socket_client, "_call_owner", side_effect=[None, {"text": "offline client fixture"}]) as client_attach,
+                  patch.object(missing_socket_client, "_broker_pause_attach", create=True)):
+                client_attach_result = missing_socket_client.broker_run_warm("offline client fixture")
+            record_script_check(failures, "client attaches after requesting owner startup",
+                                client_attach.call_count == 2 and client_attach_result.get("text") == "offline client fixture")
     record_script_check(failures, "client leaves host plist byte-identical", client_plist.read_bytes() == original_plist)
     with patch.dict(os.environ, {codex_broker_owner.host_scheduler.HOST_SCHEDULER_REDIRECT_ENV: ""}):
         try:

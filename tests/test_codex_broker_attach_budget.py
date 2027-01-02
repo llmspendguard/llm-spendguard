@@ -24,14 +24,28 @@ def attach_test_owner_lock(available):
     yield available
 
 
+def assert_attach_waited_until_saturation(result, budget):
+    assert "attach timed out" in result["error"]
+    assert result["reason"] == "dispatch_saturated"
+    assert result["waited_s"] >= budget
+
+
 def test_broker_held_lock_reports_attach_timeout_without_starting():
     broker = codex_daemon_broker._CodexDaemonBroker(Mock())
+    now = [ATTACH_TEST_TIME]
+
+    def advance_broker_admission_pause(pause):
+        now[0] += pause
+
     with patch.object(broker, "_become_owner_if_available", return_value=False), \
          patch.object(broker, "_call_owner", return_value=None), \
+         patch.object(broker, "_broker_pause_attach", side_effect=advance_broker_admission_pause, create=True), \
+         patch.object(codex_daemon_broker, "time", private_module_time(
+             codex_daemon_broker, monotonic=lambda: now[0])), \
          patch.object(codex_daemon_broker.config, "single_instance_lock", side_effect=lambda _: attach_test_owner_lock(False)), \
          patch.object(codex_broker_owner, "ensure_codex_broker_owner_running") as start:
-        result = broker.broker_run_warm("fixture")
-    assert "attach timed out" in result["error"]
+        result = broker.broker_run_warm("fixture", admission_timeout=ATTACH_TEST_ADMISSION_BUDGET)
+    assert_attach_waited_until_saturation(result, ATTACH_TEST_ADMISSION_BUDGET)
     start.assert_not_called()
 
 
@@ -39,6 +53,7 @@ def test_broker_absent_owner_has_independent_start_budget():
     broker = codex_daemon_broker._CodexDaemonBroker(Mock())
     with patch.object(broker, "_become_owner_if_available", return_value=False), \
          patch.object(broker, "_call_owner", side_effect=[None, {"text": "served"}]), \
+         patch.object(broker, "_broker_pause_attach", create=True), \
          patch.object(codex_daemon_broker.config, "single_instance_lock", side_effect=lambda _: attach_test_owner_lock(True)), \
          patch.object(codex_daemon_broker, "time", private_module_time(
                  codex_daemon_broker, monotonic=Mock(return_value=ATTACH_TEST_TIME))), \

@@ -16,7 +16,7 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
-from _private_module_time import private_module_time, run_on_unrelated_thread
+from _private_module_time import private_module_time
 
 
 from spendguard import codex_daemon, codex_daemon_broker, config
@@ -90,12 +90,21 @@ class CodexAdmissionBoundsGuards(unittest.TestCase):
     def test_broker_unreachable_never_invokes_local_start_or_turn(self):
         local = Mock()
         broker = codex_daemon_broker._CodexDaemonBroker(local)
+        now = [time.monotonic()]
+        def advance_unreachable_broker_pause(pause):
+            now[0] += pause
         with patch.object(broker, "_become_owner_if_available", return_value=False), \
                 patch.object(broker, "_call_owner", return_value=None), \
                 patch.object(broker, "broker_running", return_value=False), \
-                patch("spendguard.manage.token_operations.codex_broker_owner.codex_broker_owner_plist_path") as plist:
-            plist.return_value.is_file.return_value = True
-            self.assertIn("unreachable", broker.broker_run_warm(ADMISSION_TEST_PROMPT)["error"])
+                patch.object(codex_daemon_broker, "time", private_module_time(
+                    codex_daemon_broker, monotonic=lambda: now[0])), \
+                patch.object(broker, "_broker_pause_attach", side_effect=advance_unreachable_broker_pause,
+                             create=True), \
+                patch("spendguard.manage.token_operations.codex_broker_owner.ensure_codex_broker_owner_running"):
+            result = broker.broker_run_warm(ADMISSION_TEST_PROMPT,
+                                           admission_timeout=ADMISSION_TEST_BROKER_DEADLINE_S)
+            self.assertEqual(result.get("reason"), "dispatch_saturated")
+            self.assertAlmostEqual(result["waited_s"], ADMISSION_TEST_BROKER_DEADLINE_S)
             self.assertIs(broker.broker_ensure_running(), False)
         local.run_warm.assert_not_called()
         local.ensure_running.assert_not_called()
@@ -105,6 +114,12 @@ class CodexAdmissionBoundsGuards(unittest.TestCase):
         broker = codex_daemon_broker._CodexDaemonBroker(local)
         real_socket = socket.socket
         attempts = []
+        now = [time.monotonic()]
+        pauses = []
+
+        def advance_missing_broker_pause(pause):
+            pauses.append(pause)
+            now[0] += pause
 
         def count_missing_broker_socket(*args, **kwargs):
             attempts.append(1)
@@ -114,14 +129,17 @@ class CodexAdmissionBoundsGuards(unittest.TestCase):
                 patch.object(broker, "_become_owner_if_available", return_value=False), \
                 patch.object(codex_daemon_broker, "_socket_path", return_value=Path(directory) / "absent"), \
                 patch.object(codex_daemon_broker.socket, "socket", side_effect=count_missing_broker_socket), \
-                patch.object(codex_daemon_broker, "_ATTACH_TIMEOUT_S", ADMISSION_TEST_BROKER_DEADLINE_S), \
+                patch.object(codex_daemon_broker, "time", private_module_time(
+                    codex_daemon_broker, monotonic=lambda: now[0])), \
+                patch.object(broker, "_broker_pause_attach", side_effect=advance_missing_broker_pause,
+                             create=True), \
                 patch("spendguard.manage.token_operations.codex_broker_owner.ensure_codex_broker_owner_running"):
-            started = time.monotonic()
-            result = broker.broker_run_warm(ADMISSION_TEST_PROMPT)
-            elapsed = time.monotonic() - started
-        self.assertIn("broker unreachable", result["error"])
-        self.assertLessEqual(len(attempts), ADMISSION_TEST_BROKER_ATTEMPT_CAP)
-        self.assertLess(elapsed, ADMISSION_TEST_BROKER_DEADLINE_S)
+            result = broker.broker_run_warm(ADMISSION_TEST_PROMPT,
+                                           admission_timeout=ADMISSION_TEST_BROKER_DEADLINE_S)
+        self.assertEqual(result.get("reason"), "dispatch_saturated")
+        self.assertAlmostEqual(result["waited_s"], ADMISSION_TEST_BROKER_DEADLINE_S)
+        self.assertEqual(len(attempts), len(pauses))
+        self.assertGreater(min(pauses), 0)
         local.run_warm.assert_not_called()
 
     def test_missing_broker_cache_shares_probe_and_invalidates_on_creation(self):
@@ -171,11 +189,19 @@ class CodexAdmissionBoundsGuards(unittest.TestCase):
     def test_broker_owner_start_uses_separate_start_deadline(self):
         from spendguard.manage.token_operations import codex_broker_owner
         broker = codex_daemon_broker._CodexDaemonBroker(Mock())
+        now = [time.monotonic()]
+        launch_attempted = threading.Event()
+        start_budgets = []
 
         def stalled_launchctl(*args, **kwargs):
             timeout = kwargs["timeout"]
-            time.sleep(min(timeout, ADMISSION_TEST_BROKER_DEADLINE_S + ADMISSION_TEST_BROKER_TIMING_ALLOWANCE_S))
+            start_budgets.append(timeout)
+            launch_attempted.set()
             raise subprocess.TimeoutExpired(args, timeout)
+
+        def advance_owner_start_admission(pause):
+            self.assertTrue(launch_attempted.wait(ADMISSION_TEST_WAIT_S))
+            now[0] += pause
 
         with tempfile.TemporaryDirectory() as directory, \
                 patch.object(broker, "_become_owner_if_available", return_value=False), \
@@ -185,12 +211,17 @@ class CodexAdmissionBoundsGuards(unittest.TestCase):
                 patch.object(codex_broker_owner, "launchd_codex_broker_owner_supported", return_value=True), \
                 patch.object(codex_broker_owner, "codex_broker_owner_plist_path", return_value=Path(directory)), \
                 patch.object(Path, "is_file", return_value=True), \
+                patch.object(codex_daemon_broker, "time", private_module_time(
+                    codex_daemon_broker, monotonic=lambda: now[0])), \
+                patch.object(broker, "_broker_pause_attach", side_effect=advance_owner_start_admission,
+                             create=True), \
                 patch.object(codex_broker_owner.host_scheduler, "run_host_scheduler_command", side_effect=stalled_launchctl):
-            started = time.monotonic()
-            result = broker.broker_run_warm(ADMISSION_TEST_PROMPT)
-            elapsed = time.monotonic() - started
-        self.assertIn("broker unreachable", result["error"])
-        self.assertLess(elapsed, ADMISSION_TEST_BROKER_DEADLINE_S + ADMISSION_TEST_BROKER_TIMING_ALLOWANCE_S)
+            result = broker.broker_run_warm(ADMISSION_TEST_PROMPT,
+                                           admission_timeout=ADMISSION_TEST_BROKER_DEADLINE_S)
+        self.assertEqual(result.get("reason"), "dispatch_saturated")
+        self.assertAlmostEqual(result["waited_s"], ADMISSION_TEST_BROKER_DEADLINE_S)
+        self.assertTrue(start_budgets)
+        self.assertLessEqual(max(start_budgets), ADMISSION_TEST_BROKER_DEADLINE_S)
 
     def test_broker_transient_connect_errors_back_off_and_stop_at_cap(self):
         local = Mock()
@@ -198,13 +229,10 @@ class CodexAdmissionBoundsGuards(unittest.TestCase):
         connection = Mock()
         delays = []
 
-        def reset_connection_on_loaded_host(*_args):
-            run_on_unrelated_thread("sleep", 0)
-            raise ConnectionResetError()
-
-        connection.connect.side_effect = reset_connection_on_loaded_host
+        connection.connect.side_effect = ConnectionResetError()
         with patch.object(codex_daemon_broker.socket, "socket", return_value=connection), \
                 patch.object(codex_daemon_broker, "_CONNECT_ATTEMPT_CAP", ADMISSION_TEST_BROKER_ATTEMPT_CAP), \
+                patch.object(broker, "_broker_pause_attach", side_effect=delays.append, create=True), \
                 patch.object(codex_daemon_broker, "time",
                              private_module_time(codex_daemon_broker, sleep=delays.append)):
             self.assertIsNone(broker._call_owner({}))

@@ -207,6 +207,7 @@ def _scenario_codex_broker_serve_waiter():
     broker = codex_daemon._DAEMON
     codex_broker_owner.launchd_codex_broker_owner_supported = lambda: False
     broker._local.ensure_running = lambda: None
+    broker._local.pool_start_warming = lambda: None
     broker._local.shutdown = lambda deadline=None: None
     assert broker._become_owner_if_available()
     assert broker._serve_thread is not None and broker._serve_thread.is_alive()

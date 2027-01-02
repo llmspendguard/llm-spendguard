@@ -7,9 +7,11 @@ socket reclamation.
 """
 from spendguard.generate.execution import execution_accessors as _execution_accessors
 import contextlib
+import contextvars
 import errno
 import json
 import os
+import random
 import select
 import socket
 import struct
@@ -45,6 +47,9 @@ _BROKER_PEER_PEEK_BYTES = 1
 CODEX_BROKER_OWNER_LANE = "codex"
 CODEX_BROKER_POST_ADMISSION_FAILURE_REASON = "delegate_execution_post_admission_failed"
 _DETACHED_BROKER_WORKER = object()
+_BROKER_ATTACH_LIVE_CHECK = contextvars.ContextVar("broker_attach_live_check", default=None)
+_BROKER_BACKOFF_JITTER_FLOOR = 0.75
+_BROKER_BACKOFF_JITTER_CEILING = 1.25
 
 
 def _record_admitted_broker_worker_evidence(execution_id, *, root=None, transport_error=None,
@@ -130,6 +135,7 @@ def _wake_broker_accept_waiter():
     """
     wake = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     try:
+        wake.settimeout(config.LEDGER_REQUEST_DISCONNECT_POLL_S)
         wake.connect(str(_socket_path()))
     except OSError:
         pass
@@ -162,6 +168,13 @@ def _negotiate_broker_admission(connection, deadline=None):
         pass
     handshake = _receive_frame(connection, deadline)
     return handshake
+
+
+def _broker_handshake_refusal(handshake):
+    """Both generations declare saturation before any execution handover."""
+    result = handshake["result"]
+    retryable = handshake.get("admission_retryable") or result.get("reason") == "dispatch_saturated"
+    return None if retryable and _BROKER_ATTACH_LIVE_CHECK.get() is not None else result
 
 
 @contextlib.contextmanager
@@ -399,16 +412,40 @@ def _connect_broker_with_missing_cache(connection, path):
             raise
 
 
+def _receive_broker_chunk(connection, remaining, deadline):
+    """Poll cancellation only before handover; committed reads keep their execution budget."""
+    live_check = _BROKER_ATTACH_LIVE_CHECK.get()
+    if live_check is None:
+        return _broker_read_committed_chunk(connection, remaining, deadline)
+    while True:
+        if live_check is not None:
+            live_check()
+        left = deadline - time.monotonic() if deadline is not None else connection.gettimeout()
+        if left is not None and left <= 0:
+            raise TimeoutError("codex broker request-read deadline expired")
+        wait = min(left, config.LEDGER_REQUEST_DISCONNECT_POLL_S) if left is not None else None
+        connection.settimeout(wait if live_check is not None else left)
+        try:
+            return connection.recv(remaining)
+        except socket.timeout:
+            if live_check is None:
+                raise
+
+
+def _broker_read_committed_chunk(connection, remaining, deadline):
+    if deadline is not None:
+        left = deadline - time.monotonic()
+        if left <= 0:
+            raise TimeoutError("codex broker request-read deadline expired")
+        connection.settimeout(left)
+    return connection.recv(remaining)
+
+
 def _receive_exact(connection, size, deadline=None):
     chunks = []
     remaining = size
     while remaining:
-        if deadline is not None:
-            left = deadline - time.monotonic()
-            if left <= 0:
-                raise TimeoutError("codex broker request-read deadline expired")
-            connection.settimeout(left)
-        chunk = connection.recv(remaining)
+        chunk = _receive_broker_chunk(connection, remaining, deadline)
         if not chunk:
             raise ConnectionError("broker connection closed mid-frame")
         chunks.append(chunk)
@@ -424,6 +461,29 @@ def _receive_frame(connection, deadline=None):
     if not isinstance(value, dict):
         raise ValueError("broker frame is not an object")
     return value
+
+
+def _broker_write_payload(connection, payload, deadline):
+    live_check = _BROKER_ATTACH_LIVE_CHECK.get()
+    if live_check is None or not callable(getattr(connection, "send", None)):
+        connection.sendall(payload)
+        return
+    if deadline is None:
+        deadline = time.monotonic() + connection.gettimeout()
+    remaining = memoryview(payload)
+    while remaining:
+        live_check()
+        left = deadline - time.monotonic()
+        if left <= 0:
+            raise TimeoutError("codex broker request-write deadline expired")
+        connection.settimeout(min(left, config.LEDGER_REQUEST_DISCONNECT_POLL_S))
+        try:
+            written = connection.send(remaining)
+        except socket.timeout:
+            continue
+        if not written:
+            raise ConnectionError("broker closed while writing request")
+        remaining = remaining[written:]
 
 
 def _send_frame(connection, value, deadline=None):
@@ -445,11 +505,15 @@ def _send_frame(connection, value, deadline=None):
         if remaining <= 0:
             raise TimeoutError("codex broker request-write deadline expired")
         connection.settimeout(remaining)
-    connection.sendall(_FRAME_HEADER.pack(len(payload)) + payload)
+    _broker_write_payload(connection, _FRAME_HEADER.pack(len(payload)) + payload, deadline)
 
 
 class _CodexDaemonBroker:
     """Bound-method facade preserving the codex_daemon module API while sharing one host owner."""
+
+    _endpoint_failed = None
+    _idle_exit_reserved = False
+    _socket_identity = None
 
     # Class-level defaults so the exit state reads safe however the object was
     # constructed (a test may build a broker with __new__ and never run __init__);
@@ -472,6 +536,10 @@ class _CodexDaemonBroker:
         self._handler_slots = threading.BoundedSemaphore(self._handler_slot_capacity)
         self._pending_update = None
         self._pending_update_targets_logged = set()
+        self._socket_identity = None
+        self._endpoint_failed = threading.Event()
+        self._idle_exit_reserved = False
+        self._owner_startup = None
         if hasattr(os, "register_at_fork"):
             os.register_at_fork(after_in_child=self._reset_in_forked_child)
 
@@ -493,6 +561,10 @@ class _CodexDaemonBroker:
         self._handler_slots = threading.BoundedSemaphore(self._handler_slot_capacity)
         self._pending_update = None
         self._pending_update_targets_logged = set()
+        self._socket_identity = None
+        self._endpoint_failed = threading.Event()
+        self._idle_exit_reserved = False
+        self._owner_startup = None
 
     def _become_owner_if_available(self):
         if self._broker_exited:
@@ -545,38 +617,31 @@ class _CodexDaemonBroker:
             self._owner_pid = pid
             self._lock_context = lock_context
             self._listener = listener
+            self._socket_identity = _broker_socket_identity(path)
             self._stopping.clear()
-            self._local.ensure_running()
             self._serve_thread = threading.Thread(target=self._serve_connections,
                                                   name="spendguard-codex-daemon-broker", daemon=True)
             self._serve_thread.start()
+            self._local.pool_start_warming()
+            threading.Thread(target=self._broker_watch_endpoint, daemon=True).start()
             return True
 
     def _serve_connections(self):
-        while not self._stopping.is_set():
+        listener = self._listener
+        while not self._stopping.is_set() and listener is self._listener:
             try:
-                connection, _ = self._listener.accept()
+                connection, _ = listener.accept()
             except socket.timeout:
                 continue
             except OSError:
                 break
-            with self._role_lock:
-                owner_stopping = self._stopping.is_set()
-                resource_draining = (not owner_stopping and self._local.pool_restart_requested() is True)
-                admitted_handler = (not owner_stopping and not resource_draining
-                                    and self._handler_slots.acquire(blocking=False))
-                if admitted_handler:
-                    try:
-                        threading.Thread(target=self._serve_one, args=(connection,), daemon=True).start()
-                    except BaseException:
-                        connection.close()
-                        self._handler_slots.release()
-                        raise
+            admitted_handler, owner_stopping, resource_draining = self._broker_reserve_handler(listener, connection)
             if not admitted_handler:
                 with contextlib.closing(connection):
                     try:
                         connection.setblocking(False)
                         _send_frame(connection, {"version": _PROTOCOL_VERSION,
+                                                "admission_retryable": True,
                                                 "result": {"reason": "dispatch_saturated",
                                                            "error": ("codex broker owner restarting"
                                                                      if owner_stopping else
@@ -588,6 +653,70 @@ class _CodexDaemonBroker:
                 if owner_stopping:
                     break
                 continue
+
+    def _broker_reserve_handler(self, listener, connection):
+        with self._role_lock:
+            owner_stopping = self._stopping.is_set() or listener is not self._listener
+            resource_draining = (not owner_stopping and self._local.pool_restart_requested() is True)
+            admitted = (not owner_stopping and not resource_draining
+                        and self._handler_slots.acquire(blocking=False))
+            if admitted:
+                try:
+                    threading.Thread(target=self._serve_one, args=(connection,), daemon=True).start()
+                except BaseException:
+                    connection.close()
+                    self._handler_slots.release()
+                    raise
+        return admitted, owner_stopping, resource_draining
+
+    def _broker_endpoint_answers(self):
+        if (_broker_socket_identity(_socket_path()) != self._socket_identity
+                or self._serve_thread is None or not self._serve_thread.is_alive()):
+            return False
+        try:
+            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as probe:
+                probe.settimeout(_MISSING_SOCKET_CACHE_TTL_S)
+                probe.connect(str(_socket_path()))
+                response = _negotiate_broker_admission(probe)
+                return response.get("version") == _PROTOCOL_VERSION
+        except (OSError, ValueError):
+            return False
+
+    def _broker_repair_endpoint(self):
+        """Keep handlers alive; replace only the listener whose identity we still own."""
+        with self._role_lock:
+            if self._stopping.is_set():
+                return True
+            path = _socket_path()
+            identity = _broker_socket_identity(path)
+            if identity is not None and identity != self._socket_identity:
+                return False
+            listener = None
+            try:
+                if identity is not None:
+                    path.unlink()
+                listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+                listener.bind(str(path))
+                listener.listen()
+                listener.settimeout(_MISSING_SOCKET_CACHE_TTL_S)
+                previous, self._listener = self._listener, listener
+                self._socket_identity = _broker_socket_identity(path)
+                self._serve_thread = threading.Thread(target=self._serve_connections, daemon=True)
+                self._serve_thread.start()
+                previous.close()
+                return True
+            except OSError as exc:
+                if listener is not None:
+                    listener.close()
+                config.warn_once(f"[spendguard] codex broker endpoint repair failed: {exc}")
+                return False
+
+    def _broker_watch_endpoint(self):
+        interval = min(_MISSING_SOCKET_CACHE_TTL_S, config.codex_daemon_pool_settings()["health_interval_s"])
+        while not self._stopping.wait(interval):
+            if not self._broker_endpoint_answers() and not self._broker_repair_endpoint():
+                self._endpoint_failed.set()
+                return
 
     def _serve_one(self, connection):
         from . import execution_journal
@@ -644,8 +773,7 @@ class _CodexDaemonBroker:
     # The caller reserves the remaining attempts for the post-startup phase. Missing
     # socket paths cannot succeed without a startup transition, so do not spin on ENOENT.
     # Other transport failures back off until the attempt cap or deadline is reached.
-    def _call_owner(self, kwargs, method="run_warm", attempt_cap=None, deadline=None, admission_callback=None,
-                    task_deadlines=None):
+    def _broker_prepare_exchange(self, kwargs, method, task_deadlines, deadline):
         task_clock = None
         task_key = None
         if method == "run_warm" and task_deadlines is None:
@@ -657,14 +785,20 @@ class _CodexDaemonBroker:
                                            execution_bound=kwargs.get("timeout") or self._local.CALL_TIMEOUT_S,
                                            monotonic=time.monotonic)
             task_deadlines = task_clock.task_deadlines(task_key)
-        if task_deadlines is not None:
-            kwargs = {**kwargs, "admission_deadline": task_deadlines.admission_deadline}
         deadline = task_deadlines.admission_deadline if deadline is None and task_deadlines is not None else deadline
         if deadline is None:
             lifecycle_key = object()
             lifecycle_clock = FanAdmissionClock([lifecycle_key], admission_bound=_ATTACH_TIMEOUT_S,
                                                execution_bound=_ATTACH_TIMEOUT_S, monotonic=time.monotonic)
             deadline = lifecycle_clock.task_deadlines(lifecycle_key).admission_deadline
+        return task_clock, task_key, task_deadlines, deadline
+
+    def _call_owner(self, kwargs, method="run_warm", attempt_cap=None, deadline=None, admission_callback=None,
+                    task_deadlines=None):
+        task_clock, task_key, task_deadlines, deadline = self._broker_prepare_exchange(
+            kwargs, method, task_deadlines, deadline)
+        if task_deadlines is not None:
+            kwargs = {**kwargs, "admission_deadline": task_deadlines.admission_deadline}
         attempt_cap = _CONNECT_ATTEMPT_CAP if attempt_cap is None else attempt_cap
         for attempt in range(attempt_cap):
             if time.monotonic() >= deadline:
@@ -675,7 +809,8 @@ class _CodexDaemonBroker:
                 connection = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
                 admission_limit = kwargs.get("admission_deadline")
                 connect_deadline = min(deadline, admission_limit) if admission_limit is not None else deadline
-                connection.settimeout(max(0.0, connect_deadline - time.monotonic()))
+                connection.settimeout(min(config.LEDGER_REQUEST_DISCONNECT_POLL_S,
+                                          max(0.0, connect_deadline - time.monotonic())))
                 _connect_broker_with_missing_cache(connection, _socket_path())
                 connection.settimeout(max(0.0, connect_deadline - time.monotonic()))
                 with contextlib.closing(connection):
@@ -684,9 +819,10 @@ class _CodexDaemonBroker:
                     two_phase = False
                     if admission_deadline is not None or send_kwargs.get("admission_timeout") is not None:
                         connection.settimeout(max(0.0, admission_deadline - time.monotonic()))
-                        handshake = _negotiate_broker_admission(connection, admission_deadline)
+                        handshake = _negotiate_broker_admission(
+                            connection, min(connect_deadline, time.monotonic() + _ATTACH_TIMEOUT_S))
                         if isinstance(handshake.get("result"), dict):
-                            return handshake["result"]
+                            return _broker_handshake_refusal(handshake)
                         if handshake.get("version") != _PROTOCOL_VERSION:
                             return {"error": "codex broker protocol incompatible; request refused"}
                         two_phase = handshake.get("two_phase_admission") is True
@@ -719,6 +855,7 @@ class _CodexDaemonBroker:
                             if task_clock is not None and not task_clock.record_fan_admission(task_key):
                                 return {"reason": "dispatch_saturated", "error": "codex admission refused"}
                             committed = True
+                            _BROKER_ATTACH_LIVE_CHECK.set(None)
                             if time.monotonic() >= admission_deadline:
                                 return {"reason": CODEX_BROKER_POST_ADMISSION_FAILURE_REASON,
                                         "error": "codex broker admission expired after commit"}
@@ -734,7 +871,7 @@ class _CodexDaemonBroker:
                         if not two_phase:
                             connection.settimeout(_broker_response_timeout(kwargs, self._local))
                         response = _receive_frame(connection, admission_deadline if two_phase else
-                                                  task_deadlines.execution_deadline if task_deadlines is not None else None)
+                                                  task_deadlines.execution_deadline if task_deadlines is not None else deadline)
                         if response.get("admission_reserved"):
                             if admission_deadline is not None and time.monotonic() >= admission_deadline:
                                 return {"reason": "dispatch_saturated", "error": "codex admission deadline expired"}
@@ -746,6 +883,8 @@ class _CodexDaemonBroker:
                             if admitted and task_deadlines is not None and task_deadlines.execution_deadline is None:
                                 raise ValueError("admission callback did not publish task deadline")
                             committed = admitted
+                            if committed:
+                                _BROKER_ATTACH_LIVE_CHECK.set(None)
                             if admission_deadline is not None and time.monotonic() >= admission_deadline:
                                 if committed:
                                     return {"reason": CODEX_BROKER_POST_ADMISSION_FAILURE_REASON,
@@ -787,7 +926,8 @@ class _CodexDaemonBroker:
                 remaining = deadline - time.monotonic()
                 if isinstance(exc, _BrokerOwnerAbsent) or remaining <= 0 or attempt + 1 >= attempt_cap:
                     return None
-                time.sleep(min(_CONNECT_BACKOFF_INITIAL_S * _CONNECT_BACKOFF_MULTIPLIER ** attempt, remaining))
+                self._broker_pause_attach(min(_CONNECT_BACKOFF_INITIAL_S * _CONNECT_BACKOFF_MULTIPLIER ** attempt,
+                                              remaining))
             except Exception as exc:
                 _close_broker_client_connection(connection)
                 from .execution_journal import DurableExecutionPersistenceError
@@ -870,38 +1010,96 @@ class _CodexDaemonBroker:
         except Exception:
             return False
 
+    def _broker_require_attach_live(self):
+        from spendguard.store.spend_search.ledger_read_accessors import resolve_current_ledger_request_scope
+
+        if self._stopping.is_set():
+            raise InterruptedError("codex broker caller stopped")
+        request_reads = resolve_current_ledger_request_scope()
+        if request_reads is not None:
+            request_reads.require_ledger_request_live()
+
+    def _broker_pause_attach(self, pause):
+        pause_end = time.monotonic() + pause
+        while time.monotonic() < pause_end:
+            self._broker_require_attach_live()
+            self._stopping.wait(min(config.LEDGER_REQUEST_DISCONNECT_POLL_S,
+                                    max(0.0, pause_end - time.monotonic())))
+        self._broker_require_attach_live()
+
+    def _broker_start_unowned_helper(self, deadline):
+        self._broker_require_attach_live()
+        if not self._broker_owner_lock_available():
+            return None
+        finished, state = self._broker_begin_owner_startup(deadline)
+        if not finished.is_set() and time.monotonic() < deadline:
+            self._broker_require_attach_live()
+            finished.wait(min(config.LEDGER_REQUEST_DISCONNECT_POLL_S,
+                              max(0.0, deadline - time.monotonic())))
+        self._broker_require_attach_live()
+        if finished.is_set():
+            with self._role_lock:
+                if self._owner_startup == (finished, state):
+                    self._owner_startup = None
+        return state.get("failure")
+
+    def _broker_begin_owner_startup(self, deadline):
+        """Coalesce local starters; launchd remains the host-wide singleton authority."""
+        with self._role_lock:
+            if self._owner_startup is None:
+                finished, state = threading.Event(), {}
+                self._owner_startup = finished, state
+                threading.Thread(target=self._broker_launch_declared_owner,
+                                 args=(deadline, finished, state), daemon=True).start()
+            return self._owner_startup
+
+    def _broker_launch_declared_owner(self, deadline, finished, state):
+        from .codex_broker_owner import CodexBrokerOwnerNotInstalled, ensure_codex_broker_owner_running
+        try:
+            ensure_codex_broker_owner_running(deadline=min(deadline, time.monotonic() + _OWNER_START_TIMEOUT_S))
+        except CodexBrokerOwnerNotInstalled as exc:
+            state["failure"] = {"error": str(exc)}
+        finally:
+            finished.set()
+
+    def _broker_attempt_attach(self, kwargs, method, deadline, callback_args):
+        self._broker_require_attach_live()
+        token = _BROKER_ATTACH_LIVE_CHECK.set(self._broker_require_attach_live)
+        try:
+            return self._call_owner(kwargs, method=method, attempt_cap=1, deadline=deadline, **callback_args)
+        finally:
+            _BROKER_ATTACH_LIVE_CHECK.reset(token)
+
     def _attach_or_start_broker(self, kwargs, *, method="run_warm", admission_callback=None, task_deadlines=None):
         deadline = (task_deadlines.admission_deadline if task_deadlines is not None
                     else _broker_budget_deadline(_ATTACH_TIMEOUT_S))
+        started = time.monotonic()
+        backoff = _CONNECT_BACKOFF_INITIAL_S
         callback_args = {"admission_callback": admission_callback} if admission_callback is not None else {}
         if task_deadlines is not None:
             callback_args["task_deadlines"] = task_deadlines
-        result = self._call_owner(kwargs, method=method, attempt_cap=1, deadline=deadline, **callback_args)
-        if isinstance(result, _BrokerAttachImportFailure):
-            return _stale_consumer_attach_error(result.error)
-        if result is not None:
-            return result
-        if kwargs.get("admission_deadline") is not None and kwargs["admission_deadline"] - time.monotonic() <= 0:
-            return {"reason": "dispatch_saturated", "error": "codex admission deadline expired"}
-        if not self._broker_owner_lock_available():
-            return {"error": "codex broker attach timed out or broker busy"}
-        from .codex_broker_owner import CodexBrokerOwnerNotInstalled, ensure_codex_broker_owner_running
         try:
-            ensure_codex_broker_owner_running(deadline=min(task_deadlines.admission_deadline,
-                                                   _broker_budget_deadline(_OWNER_START_TIMEOUT_S))
-                                               if task_deadlines is not None else
-                                               _broker_budget_deadline(_OWNER_START_TIMEOUT_S))
-        except CodexBrokerOwnerNotInstalled as exc:
+            while time.monotonic() < deadline:
+                result = self._broker_attempt_attach(kwargs, method, deadline, callback_args)
+                if isinstance(result, _BrokerAttachImportFailure):
+                    return _stale_consumer_attach_error(result.error)
+                if result is not None:
+                    if result.get("reason") == "dispatch_saturated" and time.monotonic() >= deadline:
+                        break
+                    return result
+                failure = self._broker_start_unowned_helper(deadline)
+                if failure is not None:
+                    return failure
+                self._broker_pause_attach(min(deadline - time.monotonic(), backoff * random.uniform(
+                    _BROKER_BACKOFF_JITTER_FLOOR, _BROKER_BACKOFF_JITTER_CEILING)))
+                backoff = min(_MISSING_SOCKET_CACHE_TTL_S, backoff * _CONNECT_BACKOFF_MULTIPLIER)
+        except InterruptedError as exc:
             return {"error": str(exc)}
-        if kwargs.get("admission_deadline") is not None and kwargs["admission_deadline"] - time.monotonic() <= 0:
-            return {"reason": "dispatch_saturated", "error": "codex admission deadline expired"}
-        result = self._call_owner(kwargs, method=method, attempt_cap=_CONNECT_ATTEMPT_CAP - 1,
-                                  deadline=task_deadlines.admission_deadline
-                                  if task_deadlines is not None else _broker_budget_deadline(_ATTACH_TIMEOUT_S),
-                                  **callback_args)
-        if isinstance(result, _BrokerAttachImportFailure):
-            return _stale_consumer_attach_error(result.error)
-        return result if result is not None else {"error": "codex broker unreachable; uncounted local fallback refused"}
+        waited = time.monotonic() - started
+        return {"reason": "dispatch_saturated", "waited_s": waited,
+                "error": (f"codex broker attach timed out after waiting {waited:.3f}s for admission; "
+                          "helper did not answer; inspect `spendguard fleet consumers --json`, then run "
+                          "`spendguard fleet restart --consumer <id> --apply` for its verified PID/start identity")}
 
     def broker_read_rate_limits(self, timeout=None):
         kwargs = {"timeout": timeout}
@@ -953,6 +1151,7 @@ class _CodexDaemonBroker:
                     acquired += 1
                 if acquired == self._handler_slot_capacity and not self._local.pool_has_active_leases():
                     self._stopping.set()
+                    self._idle_exit_reserved = True
                     closed = True
                     return True
                 return False
@@ -993,8 +1192,9 @@ class _CodexDaemonBroker:
         except Exception as exc:
             config.warn_once(f"[spendguard] codex pool capacity line could not be produced: {exc}")
         from spendguard.platform import platform_accessors as _platform_accessors
-        while not self._stopping.wait(config.codex_daemon_pool_settings()["health_interval_s"]):
-            if self._local.pool_restart_requested():
+        while not self._stopping.wait(min(_MISSING_SOCKET_CACHE_TTL_S,
+                                         config.codex_daemon_pool_settings()["health_interval_s"])):
+            if self._broker_needs_idle_restart():
                 if self._prepare_broker_idle_exit():
                     config.warn_once("[spendguard] codex broker owner exiting for resource-exhaustion self-heal")
                     self.broker_shutdown()
@@ -1007,6 +1207,10 @@ class _CodexDaemonBroker:
                 self.broker_shutdown()
                 raise
         return True
+
+    def _broker_needs_idle_restart(self):
+        return (self._endpoint_failed is not None and self._endpoint_failed.is_set()
+                or self._local.pool_restart_requested())
 
     def broker_running(self):
         if self._owner_pid == os.getpid():
@@ -1023,25 +1227,39 @@ class _CodexDaemonBroker:
 
     def broker_shutdown(self, deadline=None):
         with self._role_lock:
-            self._broker_exited = True
-            if self._owner_pid != os.getpid():
-                self._local.shutdown(deadline=deadline)
+            if self._broker_exited:
                 return
+            self._broker_exited = True
+            owned = self._owner_pid == os.getpid()
             self._stopping.set()
             listener, self._listener = self._listener, None
             serve_thread, self._serve_thread = self._serve_thread, None
             lock_context, self._lock_context = self._lock_context, None
             self._owner_pid = None
+            identity = self._socket_identity
+        # A response is delivered before the handler releases its admission slot.
+        # No teardown deadline starts until existing calls have drained.
+        self._broker_drain_handlers(owned)
+        if deadline is None:
+            deadline = time.monotonic() + config.read_declared_package_exit_grace_s()
+        try:
+            self._broker_stop_transport(listener, serve_thread, identity, deadline)
+            self._local.shutdown(deadline=deadline)
+        finally:
+            if lock_context is not None:
+                lock_context.__exit__(None, None, None)
+
+    def _broker_drain_handlers(self, owned):
+        if owned and not self._idle_exit_reserved:
+            for _ in range(self._handler_slot_capacity):
+                self._handler_slots.acquire()
+
+    def _broker_stop_transport(self, listener, serve_thread, identity, deadline):
         if listener is not None:
             _wake_broker_accept_waiter()
         from spendguard.store.configuration import join_package_exit_thread
         join_package_exit_thread(serve_thread, deadline)
         if listener is not None:
             listener.close()
-        try:
-            _socket_path().unlink()
-        except FileNotFoundError:
-            pass
-        self._local.shutdown(deadline=deadline)
-        if lock_context is not None:
-            lock_context.__exit__(None, None, None)
+        if identity is not None and _broker_socket_identity(_socket_path()) == identity:
+            _socket_path().unlink(missing_ok=True)
