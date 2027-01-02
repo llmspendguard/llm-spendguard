@@ -1842,7 +1842,10 @@ def _exc_detail(e):
             retry_after = resp.headers.get("retry-after")
         except Exception:
             retry_after = None
-    return status, (body[:500] if isinstance(body, str) else None), retry_after
+    if body is None:
+        # Only structured vendor codes in this text are consumed by the model-error parser.
+        body = str(e)
+    return status, body, retry_after
 
 
 def _ratelimit_from_resp(resp):
@@ -3282,7 +3285,7 @@ def _call_once(model, prompt, max_tokens=None, system=None, reasoning=None, sche
                 if isinstance(e, _og.resolve_deliberate_stop_types()):
                     raise                                   # a spend refusal / deadline must NOT enter the retry ladder
                 from . import vendor_call as _model_error_vendor
-                if _model_error_vendor.is_model_not_found_result({"provider_error": getattr(e, "body", None)}):
+                if _model_error_vendor.is_model_not_found_result(e):
                     raise                                   # parameter healing cannot repair a missing model
                 if _adapter_healing_refused_after_admission(e):
                     raise                                   # unknown outcome: no second write

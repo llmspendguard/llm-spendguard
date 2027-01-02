@@ -675,7 +675,7 @@ def _budget_check(cost, model, provider, kind):
 
 
 def _budget_record(cost, model, provider, kind, quarantine=False, basis=None, in_tok=None, out_tok=None,
-                   reasoning_tok=None):
+                   reasoning_tok=None, price_basis=None):
     """`quarantine` marks a row the gate PROVED impossible (input > the model's context window). It is still
     written — deleting the forensic record of a bad estimate is how you lose the ability to explain the bug —
     but it is tagged so every total excludes it and the receipt can show it as what it is."""
@@ -684,7 +684,7 @@ def _budget_record(cost, model, provider, kind, quarantine=False, basis=None, in
         from . import budget
         return budget.record_charge(provider, model, kind, cost, basis=basis,
                       conv_id=(budget.QUARANTINE_CONV if quarantine else None), in_tok=in_tok, out_tok=out_tok,
-                      reasoning_tok=reasoning_tok)
+                      reasoning_tok=reasoning_tok, price_basis=price_basis)
 
 
 def _meta_intent():
@@ -1191,6 +1191,7 @@ _rt_record = _admission_accessors.resolve__rt_record
 
 
 def _rt_precheck(provider, model, in_tok, est_out):
+    basis = None
     try:
         # pass provider: a bare model id hosted by several vendors prices to the WRONG vendor without it (pricing._vendor_qualified)
         est, basis = pricing.estimated_model_token_cost(model, provider=provider, in_tok=in_tok, out_tok=est_out) if model else (0.0, None)
@@ -1201,6 +1202,8 @@ def _rt_precheck(provider, model, in_tok, est_out):
         _handle_unpriced_estimate(error, surface="realtime", model=model)
     except Exception as e:
         if is_deliberate_stop(e):
+            if basis:
+                e.args = (f"{e} (amount is an estimate: {basis})",)
             raise
         _refuse_realtime_estimate_failure(e)
 

@@ -11,6 +11,20 @@ The response parser accepts both prompt/completion and input/output token field 
 unknown if a provider omitted it. This matters to conservative settlement, where unknown cannot mean free.
 Provider usage extraction does not read or replace a stream; it accepts a decoded response body supplied by capture.
 An absent usage object returns no parsed result, allowing the caller to record the lack of coverage explicitly.
+
+Token measurement and rate knowledge are independent observations. A response
+can report exact input and output counts while its model has no catalogue price.
+That completed usage receives the same conservative rate authority as admission,
+applied to the returned counts rather than the request's projected output bound.
+The amount remains labelled as an API price estimate in persistent accounting.
+It is neither billed money nor subscription value, although budgets count it.
+
+Every accounting projection must follow a later correction to that observation.
+The money event retains a stable link to its call-corpus row. An open-period
+correction replaces the provisional amount; a closed-period correction posts
+the corresponding delta. Process-local accounting tracks only its own finished
+events and reads their net corrected value. Persistent caps also include calls
+from earlier processes. Merely admitting a request books no process-local usage.
 """
 
 import atexit as _atexit
@@ -31,6 +45,7 @@ from ...store import reference_data as _reference_data
 MEASUREMENT_EFFORT_DEFAULT = "provider-default"
 _rt_lock = threading.Lock()
 _rt_spent = 0.0
+_rt_price_estimate_events = {}
 _rt_agg = {}
 _rt_since_flush = 0
 _realtime_append_function = None
@@ -68,9 +83,17 @@ def _now_day():
 
 
 def realtime_spend_total():
-    """Return the process-local realtime spend booked by this capture module."""
+    """Return finished usage in this process at its latest accounting value.
+
+    Admission projections never increment this counter. Once usage arrives,
+    an unknown rate contributes a labelled catalogue estimate. Its event id
+    lets subsequent price or bill corrections replace that contribution.
+    Other processes' usage belongs to persistent budgets, not this counter.
+    """
     with _rt_lock:
-        return _rt_spent
+        corrections = sum(float(_admission_accessors.resolve__ledger().budget_effective_event_amount(event_id)) - amount
+                          for event_id, amount in _rt_price_estimate_events.items())
+        return _rt_spent + corrections
 
 def _record_realtime_log_gap(pending, error):
     from .realtime_log_append import record_realtime_log_gap
@@ -91,7 +114,21 @@ def _rt_flush():
 
 
 def _rt_record(provider, model, cost, in_tok=0, out_tok=0, cached=0, basis=None, per_item_max=None,
-               reasoning_tokens=None):
+               reasoning_tokens=None, price_basis=None):
+    """Publish one completed usage observation to its accounting projections.
+
+    The process budget includes its measured-token estimate immediately.
+    The legacy realtime log remains a billed-money stream: its cost slot is
+    zero for an unknown rate, while the authoritative ledger retains the
+    provisional amount in its separate API estimate column and its basis.
+    Event telemetry uses that same distinction rather than calling the amount
+    billed money. Subscription value is a different axis throughout.
+
+    Retaining the event id permits the process total to observe an audited
+    settlement, including a delta against a closed accounting period.
+    A failed ledger write uses the existing durable capture-gap machinery.
+    Only a returned event id can participate in later correction lookups.
+    """
     # LANE PARITY. The impossibility rail was wired into the two BATCH estimators only, which is exactly the
     # asymmetry that lets a bug live: realtime records from actual usage when the SDK returns it, but falls
     # back to the ESTIMATE when it doesn't (see _record_realtime) — the same path that produced the invented
@@ -104,7 +141,7 @@ def _rt_record(provider, model, cost, in_tok=0, out_tok=0, cached=0, basis=None,
         _rt_spent += cost
         k = (_now_day(), provider, pricing.normalize(model) if model else "?")
         a = _rt_agg.get(k, [0, 0.0, 0, 0, 0])
-        a[0] += 1; a[1] += cost
+        a[0] += 1; a[1] += 0.0 if price_basis else cost
         for telemetry_index, token_observation in enumerate((in_tok, out_tok, cached), start=2):
             a[telemetry_index] = (None if a[telemetry_index] is None or token_observation is None
                                   else a[telemetry_index] + int(token_observation))
@@ -113,10 +150,17 @@ def _rt_record(provider, model, cost, in_tok=0, out_tok=0, cached=0, basis=None,
     _rt_flush()
     _m = pricing.normalize(model) if model else "?"
     reasoning_observation = {} if reasoning_tokens is None else {"reasoning_tok": reasoning_tokens}
-    _budget_record(cost, _m, provider, "realtime", quarantine=bool(_bad),   # cross-process ledger (sqlite)
+    if price_basis:
+        reasoning_observation["price_basis"] = price_basis
+    event_id = _budget_record(cost, _m, provider, "realtime", quarantine=bool(_bad),   # cross-process ledger (sqlite)
                    basis=basis or budget_basis_estimate(), in_tok=in_tok, out_tok=out_tok, **reasoning_observation)
+    if price_basis and event_id:
+        with _rt_lock:
+            _rt_price_estimate_events[event_id] = cost
     _ev = {"kind": "realtime", "provider": provider, "model": _m, "cost": cost, "decision": "recorded",
            "in_tok": in_tok, "out_tok": out_tok, "cached_in_tok": cached}
+    if price_basis:
+        _ev.update(cost=None, api_estimate_usd=cost, price_basis=price_basis)
     try:                       # the call's PURPOSE rides on the event (intent/chain)
         _cur = _call_corpus_accessors.resolve_calls_current()
         if (_cur.get("intent") or "").strip():
@@ -126,6 +170,21 @@ def _rt_record(provider, model, cost, in_tok=0, out_tok=0, cached=0, basis=None,
     except Exception:
         pass
     _emit(_ev)
+    return event_id
+
+
+def _link_completed_estimate_call(event_id, call_id, price_basis):
+    """Link the two existing projections of a completed unknown-rate call.
+
+    Intent caps read the call corpus; day, month and repository caps read the
+    money ledger. The stable link lets both observe a later bill correction
+    without matching timestamps, model names or token counts heuristically.
+    It survives process exit and also identifies closed-period adjustments.
+    Ordinary priced calls retain their existing recording path.
+    """
+    if price_basis and event_id and call_id:
+        _admission_accessors.resolve__ledger().update(
+            event_id, {"call_id": call_id}, actor="gate", reason="link completed price estimate")
 
 
 def _realtime_effort_observation(model, kw):
@@ -150,6 +209,69 @@ def _realtime_effort_observation(model, kw):
     if fact is None:
         return dict(effort_sent=None, effort_applied=None, effort_basis=None, effort_reason="model_default_unknown")
     return dict(effort_sent=None, effort_applied=fact["value"], effort_basis=fact["basis"], effort_reason=None)
+
+
+def _completed_token_price(prov, model, in_tok, out_tok, cached, cache_creation, cost):
+    """Price measured usage through the admission authority and retain its estimate basis.
+
+    The vendor's token counts replace admission's projected token counts. A rate
+    estimate remains an estimate even though those token counts are measured.
+    An explicit transport cost is authoritative and requires no catalogue bound.
+    Without either kind of price the existing unpriced recovery marker survives.
+    """
+    price_basis = None
+    if cost is None:
+        # normalize to OpenAI token semantics (input INCLUDES cached) before pricing: Anthropic's input_tokens
+        # EXCLUDES cache_read, so add it back or _cost double-subtracts and under-bills ~2x.
+        in_for_cost = (in_tok + cached) if prov == "anthropic" else in_tok
+        try:
+            cost, price_basis = pricing.estimated_model_token_cost(
+                model, prov, in_for_cost, out_tok, cached_in_tok=cached,
+                cache_creation_tok=cache_creation)
+        except Exception:     # unpriced model → keep the TOKENS, refuse to invent a price, and MARK the row.
+            # $0 and "we cannot price this" are different claims, and only the second is true. The row is
+            # recorded with the UNPRICED marker: excluded from every total (so it never reads as free) and
+            # SURFACED on the receipt with the one command that fixes it. A warning alone scrolls away; the
+            # ledger then says $0 forever, which is the capture leak.
+            cost = 0.0
+            try:
+                _admission_accessors.resolve_budget_record_unpriced(prov, model, "realtime", in_tok=in_tok, out_tok=out_tok)
+            except Exception:
+                pass
+            _gate_warn_once(f"[spend_gate] NO PRICE for '{model}' — {in_tok}+{out_tok} tok recorded as UNPRICED "
+                       f"(NOT $0, and excluded from totals so it cannot read as free). Fix it with:\n"
+                       f"  spendguard price {model} --in <$/1M> --out <$/1M> --source '<url or invoice>'")
+            return None
+    return cost, price_basis
+
+
+def _record_completed_cache_saving(model, cached, cache_creation):
+    """Record the cache discount counterfactual independently of usage cost.
+
+    A read saves the difference between input and cached-input rates. A write
+    consumes part of that saving through the documented cache-write premium.
+    Missing exact-model rates provide no evidence for this counterfactual,
+    even when a conservative rate estimate can still enforce a budget.
+    """
+    # BOOK the prompt-cache SAVING — a MEASURED counterfactual: the cache-READ tokens billed at the discount instead
+    # of full input, NET of the one-time cache-WRITE premium — into the guarded-savings ledger under a DISTINCT
+    # 'prompt_cache' source, so `spendguard receipt` / `savings` / the MCP surface it (reconciled to real usage).
+    # NOT semcache's 'cache' (which avoids the whole call; this discounts a call that still happens). Rates from
+    # pricing.py only (read `cached_in`, write CACHE_WRITE_5M_MULTIPLIER) — never a hardcoded discount.
+    if model and (cached or cache_creation):
+        try:
+            _pp = pricing.price(model)
+            _pin = _pp.get("in_") or 0.0
+            _prd = _pp.get("cached_in")
+            _saved = 0.0
+            if cached and _prd is not None:
+                _saved += cached * (_pin - _prd)                                     # reads at the discount, not full
+            if cache_creation:
+                _saved -= cache_creation * _pin * (pricing.CACHE_WRITE_5M_MULTIPLIER - 1)   # the write premium (offset)
+            if _saved > 0:
+                _admission_accessors.resolve_guard_record_saving("prompt_cache", _saved / 1_000_000)
+        except Exception:
+            pass
 
 
 def _record_rt(model, kw, in_tok, out_tok, cached=0, latency=None, output=None, finish=None, cost=None,
@@ -194,46 +316,11 @@ def _record_rt(model, kw, in_tok, out_tok, cached=0, latency=None, output=None, 
         _gate_warn_once(f"[spend_gate] INCOMPLETE settlement for {model}: token count partial or unreported; "
                         "only the known input floor is booked; total spend remains unknown")
         return
-    if cost is None:
-        # normalize to OpenAI token semantics (input INCLUDES cached) before pricing: Anthropic's input_tokens
-        # EXCLUDES cache_read, so add it back or _cost double-subtracts and under-bills ~2x.
-        in_for_cost = (in_tok + cached) if prov == "anthropic" else in_tok
-        try:
-            cost = pricing.realtime_cost(model, in_for_cost, out_tok, cached,
-                                         cache_creation_tok=cache_creation) if model else 0.0
-        except Exception:     # unpriced model → keep the TOKENS, refuse to invent a price, and MARK the row.
-            # $0 and "we cannot price this" are different claims, and only the second is true. The row is
-            # recorded with the UNPRICED marker: excluded from every total (so it never reads as free) and
-            # SURFACED on the receipt with the one command that fixes it. A warning alone scrolls away; the
-            # ledger then says $0 forever, which is the capture leak.
-            cost = 0.0
-            try:
-                _admission_accessors.resolve_budget_record_unpriced(prov, model, "realtime", in_tok=in_tok, out_tok=out_tok)
-            except Exception:
-                pass
-            _gate_warn_once(f"[spend_gate] NO PRICE for '{model}' — {in_tok}+{out_tok} tok recorded as UNPRICED "
-                       f"(NOT $0, and excluded from totals so it cannot read as free). Fix it with:\n"
-                       f"  spendguard price {model} --in <$/1M> --out <$/1M> --source '<url or invoice>'")
-            return
-    # BOOK the prompt-cache SAVING — a MEASURED counterfactual: the cache-READ tokens billed at the discount instead
-    # of full input, NET of the one-time cache-WRITE premium — into the guarded-savings ledger under a DISTINCT
-    # 'prompt_cache' source, so `spendguard receipt` / `savings` / the MCP surface it (reconciled to real usage).
-    # NOT semcache's 'cache' (which avoids the whole call; this discounts a call that still happens). Rates from
-    # pricing.py only (read `cached_in`, write CACHE_WRITE_5M_MULTIPLIER) — never a hardcoded discount.
-    if model and (cached or cache_creation):
-        try:
-            _pp = pricing.price(model)
-            _pin = _pp.get("in_") or 0.0
-            _prd = _pp.get("cached_in")
-            _saved = 0.0
-            if cached and _prd is not None:
-                _saved += cached * (_pin - _prd)                                     # reads at the discount, not full
-            if cache_creation:
-                _saved -= cache_creation * _pin * (pricing.CACHE_WRITE_5M_MULTIPLIER - 1)   # the write premium (offset)
-            if _saved > 0:
-                _admission_accessors.resolve_guard_record_saving("prompt_cache", _saved / 1_000_000)
-        except Exception:
-            pass
+    priced = _completed_token_price(prov, model, in_tok, out_tok, cached, cache_creation, cost)
+    if priced is None:
+        return
+    cost, price_basis = priced
+    _record_completed_cache_saving(model, cached, cache_creation)
     # THE EFFORT TIER ACTUALLY SENT — read off the request body (a fixed field, not a judgement), so the calls
     # corpus can slice cost×quality per (intent, model, effort). None when no reasoning_effort rode the request.
     _effort = row_observation["effort_sent"]
@@ -246,17 +333,22 @@ def _record_rt(model, kw, in_tok, out_tok, cached=0, latency=None, output=None, 
                 _effort = MEASUREMENT_EFFORT_DEFAULT
         except Exception:
             pass
+    if price_basis:
+        row_observation["cost_basis"] = "price_estimate"
     _content = dict(prompt=_prompt_text(kw), output=output) if _call_corpus_accessors.resolve_calls_call_recording_consent_enabled() else {}
     if _meta_intent():                            # meta call → meta ledger only (not workload realtime)
-        _admission_accessors.resolve_budget_record_meta(prov, model, cost)
+        event_id = _admission_accessors.resolve_budget_record_meta(prov, model, cost, **(
+            {"price_basis": price_basis, "in_tok": in_tok, "out_tok": out_tok} if price_basis else {}))
         if unpriced_unit:
             return
-        _admission_accessors.resolve_record_metered_success_for_intent_caps(prov, model, "realtime", cost, in_tok=call_input, out_tok=out_tok, latency=latency,
+        call_id = _admission_accessors.resolve_record_metered_success_for_intent_caps(prov, model, "realtime", cost, in_tok=call_input, out_tok=out_tok, latency=latency,
                       **_content, finish=finish, effort=_effort, executor="api",
                       cache_read_tok=cache_read_tok, cache_write_tok=cache_write_tok,
                       reasoning_tokens=reasoning_tokens, **row_observation)
+        _link_completed_estimate_call(event_id, call_id, price_basis)
         return
-    _rt_record(prov, model, cost, in_tok=in_tok, out_tok=out_tok, cached=cached, basis=basis, per_item_max=per_item_max, reasoning_tokens=reasoning_tokens)
+    event_id = _rt_record(prov, model, cost, in_tok=in_tok, out_tok=out_tok, cached=cached, basis=basis,
+               per_item_max=per_item_max, reasoning_tokens=reasoning_tokens, price_basis=price_basis)
     call_id = None
     if not unpriced_unit:
         call_id = _admission_accessors.resolve_record_metered_success_for_intent_caps(prov, model, "realtime", cost, in_tok=call_input, out_tok=out_tok, latency=latency,
@@ -266,6 +358,7 @@ def _record_rt(model, kw, in_tok, out_tok, cached=0, latency=None, output=None, 
                           # adapters subscription path with executor=<lane>, so stamping 'api' here makes EVERY row
                           # classify $0-lane vs cash-metered with no guessing (legacy NULL rows read as metered too).
                           executor="api", reasoning_tokens=reasoning_tokens, **row_observation)
+    _link_completed_estimate_call(event_id, call_id, price_basis)
     try:                                              # max_tokens TRUNCATION detection (a fact) + per-sig telemetry
         _intent = (_call_corpus_accessors.resolve_calls_current().get("intent") or "").strip()
         if not _intent.startswith("spendguard:"):

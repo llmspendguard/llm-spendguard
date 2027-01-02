@@ -641,6 +641,16 @@ def find_live_batch_by_metadata(key_field, key_value, dead_statuses=(), client=N
 
 
 
+def _collected_chat_recovery_details(info, custom_id, index, notices, gap):
+    """Join one result to its unambiguous submitted request."""
+    indexed = index.execute("SELECT payload FROM requests WHERE custom_id=?", (custom_id,)).fetchone() if index else None
+    request = json.loads(indexed[0]) if indexed and indexed[0] else None
+    result = batch_collection_recovery_facts(info, request, notices)
+    if gap:
+        result["recovery_gap"] = gap
+    return result
+
+
 def guarded_collect(batch_ids, intent, model, client=None, record_io=False):
     """Consumer-facing: pull the FULL result set of one or more finished OpenAI batches back THROUGH spendguard
     (the OpenAI client stays inside) as an UNBOUNDED generator of (custom_id, text, usage) — the collect twin of
@@ -672,8 +682,10 @@ def guarded_collect(batch_ids, intent, model, client=None, record_io=False):
                   f"batch_status until output_ready before collecting; skipping.", file=sys.stderr)
             continue
         with ExitStack() as recovery_cleanup:
-            recovery_index = None
-            recovery_index_gap = None
+            from .batch_result_interpretation import index_batch_recovery_requests
+            notices = retained_batch_substitutions(bid)
+            recovery_index, recovery_index_gap = (index_batch_recovery_requests(client, b.input_file_id, recovery_cleanup)
+                                                  if getattr(b, "input_file_id", None) else (None, None))
             for file_id in file_ids:
                 with client.files.with_streaming_response.content(file_id) as resp:
                     for ln in iter_jsonl_records(resp.iter_bytes()):
@@ -700,50 +712,12 @@ def guarded_collect(batch_ids, intent, model, client=None, record_io=False):
                             detail = {"error": err.get("message") if isinstance(err, dict) else str(err)}
                             if isinstance(err, dict):
                                 detail["provider_error"] = err
-                            from spendguard.generate.execution import (BATCH_UNSERVED_LANE, is_model_not_found_result,
-                                                                      resolve_unserved_model)
-                            if is_model_not_found_result(detail):
-                                from spendguard.store.reference_data import resolve_merge_lane_observation
-                                request = None
-                                if getattr(b, "input_file_id", None):
-                                    if recovery_index is None and recovery_index_gap is None:
-                                        from .batch_result_interpretation import index_batch_recovery_requests
-                                        recovery_index, recovery_index_gap = index_batch_recovery_requests(
-                                            client, b.input_file_id, recovery_cleanup)
-                                    if recovery_index is not None:
-                                        indexed = recovery_index.execute(
-                                            "SELECT payload FROM requests WHERE custom_id = ?", (cid,)).fetchone()
-                                        if indexed and indexed[0] is not None:
-                                            request = json.loads(indexed[0])
-                                    if recovery_index_gap:
-                                        detail["recovery_gap"] = recovery_index_gap
-                                if request is None:
-                                    detail.setdefault("recovery_gap", "batch input row unavailable; rejected model cannot be verified")
-                                    yield (cid, None, detail)
-                                    continue
-                                requested = (request.get("body") or {}).get("model") or model
-                                requested = requested.split(":", 1)[-1]
-                                def audit_batch_model_mark_transition(changed_model, marked):
-                                    _call_corpus_accessors.resolve_calls_record_call(
-                                        provider="openai", model=changed_model, kind="subscription", cost=0.0,
-                                        executor=BATCH_UNSERVED_LANE, intent="spendguard:lane-unserved" if marked else
-                                        "spendguard:lane-unserved-cleared", outcome="gate_refused",
-                                        disposition_reason="lane model marked unserved" if marked else
-                                        "lane model unserved mark cleared")
-                                resolve_merge_lane_observation(BATCH_UNSERVED_LANE, [], [requested],
-                                                               audit_transition=audit_batch_model_mark_transition,
-                                                               retain_rejected=True)
-                                successor, notice = resolve_unserved_model("openai", requested, reason="model_not_found")
-                                if notice:
-                                    detail["substitution_notice"] = notice
-                                    if request is not None:
-                                        detail["resubmit_payload"] = {**request, "body": {
-                                            **request["body"], "model": successor}}
-                                else:
-                                    detail["recovery_gap"] = "no supported successor could be resolved"
+                            detail = _collected_chat_recovery_details(detail, cid, recovery_index, notices,
+                                                                      recovery_index_gap)
                             yield (cid, None, detail)
                             continue
-                        usage = body.get("usage") or {}
+                        usage = _collected_chat_recovery_details(body.get("usage") or {}, cid, recovery_index, notices,
+                                                                   recovery_index_gap)
                         msg = ((body.get("choices") or [{}])[0].get("message") or {}).get("content")
                         text = msg if isinstance(msg, str) else (json.dumps(msg) if msg is not None else None)
                         if record_io and text is not None:
@@ -794,13 +768,12 @@ def collect_chat_tasks(batch_ids, intent, model, require_ready=True, record_io=F
                 out.setdefault("failed_details", {})[cid] = usage["provider_error"]
             if isinstance(usage, dict) and usage.get("recovery_gap"):
                 out.setdefault("recovery_gaps", {})[cid] = usage["recovery_gap"]
-            if isinstance(usage, dict) and usage.get("substitution_notice"):
-                out.setdefault("substitutions", {})[cid] = {
-                    "substitution_notice": usage["substitution_notice"],
-                    "resubmit_payload": usage["resubmit_payload"]}
         else:
             out["results"][cid] = text
             out["collected"] += 1
+        if isinstance(usage, dict) and (usage.get("substitution_notice") or usage.get("substitution_history")):
+            out.setdefault("substitutions", {})[cid] = {key: usage[key] for key in
+                ("substitution_notice", "substitution_history", "resubmit_payload") if key in usage}
         if text is not None and not isinstance(usage, dict):
             measured["in_tok"] = measured["out_tok"] = None
         if isinstance(usage, dict) and not usage.get("error"):
@@ -1000,3 +973,75 @@ _call_corpus_accessors.set_unjudged_resolver(unjudged)
 # The embedding collector shares the same client factory without changing chat collection.
 # Resolve it lazily so existing clients and test substitutes remain authoritative.
 _call_corpus_accessors.set__oai_client_resolver(_oai_client)
+
+def retained_batch_substitutions(batch_id):
+    """Read durable submission facts; a missing legacy audit supplies no invented history."""
+    from spendguard import config
+    from spendguard.platform import lookup_moved_submission_audits
+    try:
+        records = lookup_moved_submission_audits(config.HOME, batch_id=str(batch_id))
+    except (RuntimeError, OSError, ValueError):
+        return []
+    return [notice for record in records for notice in record.get("substitution_notices", ())]
+
+
+def batch_collection_recovery_facts(info, request, notices):
+    """Disclose retained substitutions and the same safe recovery facts for either endpoint."""
+    from spendguard.generate.execution import is_model_not_found_result, resolve_unserved_model
+    result = dict(info)
+    requested = ((request or {}).get("body") or {}).get("model")
+    if not requested:
+        if notices or is_model_not_found_result(_batch_vendor_error_evidence(info)):
+            result["substitution_history"] = "unknown: submitted model unavailable"
+            result["recovery_gap"] = "batch input row unavailable; submitted model cannot be recovered"
+        return result
+    requested = requested.split(":", 1)[-1]
+    matching = [notice for notice in notices if requested in
+                (notice.get("requested_model"), notice.get("model_used"))]
+    if matching:
+        result["substitution_notice"] = matching[-1]
+    else:
+        successor, notice = resolve_unserved_model("openai", requested, reason=None)
+        if notice:
+            result["substitution_notice"] = notice
+        else:
+            result["substitution_history"] = "unknown: no substitution recorded with this batch"
+    if is_model_not_found_result(_batch_vendor_error_evidence(info)):
+        _record_batch_unserved_model(requested)
+        successor, notice = resolve_unserved_model("openai", requested, reason="model_not_found")
+        if notice:
+            result.update(substitution_notice=notice,
+                          resubmit_payload={**request, "body": {**request["body"], "model": successor}})
+        else:
+            result["recovery_gap"] = "no supported successor could be resolved"
+    return result
+
+
+def _batch_vendor_error_evidence(info):
+    """Parse only declared vendor error carriers, retaining structured codes."""
+    row = info.get("row")
+    row = row if isinstance(row, dict) else {}
+    response = row.get("response") or {}
+    body = response.get("body") or {}
+    return {"provider_error": info.get("provider_error") or row.get("error") or
+            response.get("error") or body.get("error") or info.get("error")}
+
+
+def _record_batch_unserved_model(requested):
+    """Persist the vendor rejection through the existing lane observation authority."""
+    from spendguard.generate.execution import BATCH_UNSERVED_LANE
+    from spendguard.store.reference_data import resolve_merge_lane_observation
+    from . import call_corpus_accessors
+
+    def audit_collected_model_transition(changed_model, marked):
+        call_corpus_accessors.resolve_calls_record_call(
+            provider="openai", model=changed_model, kind="subscription", cost=0.0,
+            executor=BATCH_UNSERVED_LANE, intent="spendguard:lane-unserved" if marked else
+            "spendguard:lane-unserved-cleared", outcome="gate_refused",
+            disposition_reason="lane model marked unserved" if marked else "lane model unserved mark cleared")
+
+    resolve_merge_lane_observation(BATCH_UNSERVED_LANE, [], [requested],
+                                   audit_transition=audit_collected_model_transition, retain_rejected=True)
+
+_call_corpus_accessors.set_batch_collection_recovery_facts_resolver(batch_collection_recovery_facts)
+_call_corpus_accessors.set_retained_batch_substitutions_resolver(retained_batch_substitutions)

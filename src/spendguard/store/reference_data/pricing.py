@@ -605,7 +605,8 @@ def batch_job_price_card(model, provider, in_tok, out_tok):
     return card, basis
 
 
-def estimated_model_token_cost(model, provider, in_tok, out_tok, *, batch=False):
+def estimated_model_token_cost(model, provider, in_tok, out_tok, *, batch=False, cached_in_tok=0,
+                               cache_creation_tok=0):
     """Price a proposed call and return ``(amount, estimate_basis)``.
 
     A published realtime price keeps the existing realtime cost path, including its
@@ -620,14 +621,16 @@ def estimated_model_token_cost(model, provider, in_tok, out_tok, *, batch=False)
     """
     if not batch:
         try:
-            known = realtime_cost(model, in_tok, out_tok, provider=provider)
+            cache_usage = {key: value for key, value in (
+                ("cached_in_tok", cached_in_tok), ("cache_creation_tok", cache_creation_tok)) if value}
+            known = realtime_cost(model, in_tok, out_tok, provider=provider, **cache_usage)
             if known is not None:
                 return known, None
         except KeyError:
             pass
     card, basis = (batch_job_price_card(model, provider, in_tok, out_tok) if batch else
                    price_or_estimated_bound(model, provider))
-    return price_card_token_cost(card, in_tok, out_tok, 0, batch, model=model), basis
+    return price_card_token_cost(card, in_tok, out_tok, cached_in_tok, batch, cache_creation_tok, model=model), basis
 
 
 def _cost(model, in_tok, out_tok, cached_in_tok, batch, provider=None, cache_creation_tok=0):

@@ -188,6 +188,8 @@ def _classify(r, want_text=True):
     # findings" (measured: a truncated kimi review scored as a clean/empty result, a coverage lie).
     if r.get("truncated") is True:
         return TRUNCATED, r.get("finish_reason")
+    if r.get("error_type") == "RefusedReply" or (r.get("finish_reason") or "").lower() in ("content_filter", "refusal", "safety"):
+        return REFUSED, r.get("finish_reason")
     if r.get("error"):
         # A DEADLINE IS NOT A TRANSPORT FAULT. The vendor connected and simply did not answer within the budget
         # (the join abandoned it, or the client read-timeout fired) — distinct from the connection breaking.
@@ -223,6 +225,8 @@ def _classify(r, want_text=True):
         #     oversized prompt or a bad key changes nothing, so it must NOT ride the transport retry loop and burn
         #     the deadline (measured: Moonshot rejects a >~16k-char prompt with a 400, every time).
         # An unknown/absent status stays TRANSPORT_ERROR (a reset / other 5xx) — deliberately conservative.
+        if r.get("in_tok") or r.get("out_tok") or r.get("text"):
+            return PAYLOAD_REJECTED, r.get("finish_reason")
         st = r.get("status_code")
         if st in (429, 529):
             return OVERLOADED, r.get("finish_reason")
@@ -819,7 +823,8 @@ def known_unserved_reason(vendor, requested, target_lane=None, reasoning=None):
 def is_model_not_found_result(result):
     """Recognize documented structured provider codes, without interpreting error prose."""
     if isinstance(result, BaseException):
-        result = {"provider_error": getattr(result, "body", None) or str(result)}
+        result = {"code": getattr(result, "code", None),
+                  "provider_error": getattr(result, "body", None) or str(result)}
     if not isinstance(result, dict):
         return False
     codes = {"model_not_found", "unsupported_model", "model_not_supported", "unsupported-model"}

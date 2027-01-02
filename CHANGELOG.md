@@ -2,6 +2,11 @@
 
 All notable changes to **llm-spendguard**. Format loosely follows Keep a Changelog; dates are UTC.
 
+## [0.16.102] — 2027-01-01
+
+### Fixed
+- Completed usage with an unknown model price counts toward every budget as a labelled estimate; later prices and bills replace that estimate. Usage-bearing refusals are sent once, vendor-coded missing models share successor recovery, batch collection retains substitution and recovery facts, and delegate reports the model actually used.
+
 ## [0.16.101] — 2026-12-31
 
 ### Changed

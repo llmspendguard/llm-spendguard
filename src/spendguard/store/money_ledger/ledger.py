@@ -257,6 +257,8 @@ CREATE TABLE IF NOT EXISTS spend_events (
   quality_conf  REAL,
   cache_hit     INTEGER DEFAULT 0,
   savings_cv    REAL,
+  api_estimate_usd TEXT,
+  price_basis   TEXT,
   -- free
   tags          TEXT
 )
@@ -288,7 +290,8 @@ CREATE TABLE IF NOT EXISTS ledger_locks (
 """
 
 USD_COLS = ("batch_usd", "realtime_usd", "est_chat_usd", "remote_compute_usd", "subscription_usd", "external_usd")
-SPEND_EVENT_NANO_COLUMNS = {column: f"{column}_nano" for column in (*USD_COLS, "base_usd")}
+API_PRICE_ESTIMATE_COLUMN = "api_estimate_usd"
+SPEND_EVENT_NANO_COLUMNS = {column: f"{column}_nano" for column in (*USD_COLS, API_PRICE_ESTIMATE_COLUMN, "base_usd")}
 BILLED_USD_COLS = ("batch_usd", "realtime_usd", "remote_compute_usd", "subscription_usd", "external_usd")
 # THE SIX CATEGORIES STAY APART — a hard rule (never sum est-value into real $). Each cap and report reads
 # the columns for ITS category, never the whole row:
@@ -310,6 +313,7 @@ SUMMABLE_INT_COLS = ("in_tok", "out_tok", "cache_read_tok", "cache_write_tok", "
 # (CREATE TABLE IF NOT EXISTS never adds a column to a table that already exists). Append new columns here.
 # intent/actor are the FORENSIC pair carried from charges: WHAT the money bought · WHAT RAN IT.
 _ADDITIVE_COLUMNS = (("intent", "TEXT"), ("actor", "TEXT"), ("external_usd", "TEXT"), ("chain", "TEXT"),
+                     (API_PRICE_ESTIMATE_COLUMN, "TEXT"), ("price_basis", "TEXT"),
                      ("venv", "TEXT"), ("cache_read_rate", "REAL"),
                      ("cache_write_rate", "REAL")) + tuple(
                          (column, "INTEGER") for column in SPEND_EVENT_NANO_COLUMNS.values())
@@ -325,7 +329,7 @@ _USD_TO_KIND = {"batch_usd": "batch", "realtime_usd": "realtime", "est_chat_usd"
 _JSON_COLS = ("projects", "from_message_ids", "prior_message_ids", "post_message_ids", "tags")
 _EVIDENCE = ("source", "conv_id", "batch_id", "script", "model", "prompt_hash", "in_tok", "out_tok", "attr_what")
 _AUDIT_FIELDS = ("event_id", "ts", "actor", "pass", "field", "old_value", "new_value", "reason")
-_INDEXES = ("org", "day", "period", "conv_id", "source", "batch_id", "dedup_key", "reconciled", "model_kind", "status")
+_INDEXES = ("org", "day", "period", "conv_id", "source", "batch_id", "dedup_key", "reconciled", "model_kind", "status", "cost_basis")
 _PROTECTED = {"id", "ts_utc", "occurred_at", "day", "period", "currency", "source", "dedup_key"}   # not changed by update()
 
 
@@ -846,7 +850,7 @@ class SpendLedger:
         # of those explicit states has a genuinely missing cost, which remains a hard error.
         is_non_billed_failure = (ev.get("cost_type") == NON_BILLED_FAILURE_KIND
                                  and ev.get("billed") in (0, False))
-        if not nz and ev.get("cost_basis") != "unpriced" and not is_non_billed_failure:
+        if not nz and ev.get("cost_basis") not in ("unpriced", "price_estimate") and not is_non_billed_failure:
             raise ValueError("spend event has no cost in any money column")
         if not ev.get("dedup_key") and not ev.get("source"):
             raise ValueError("spend event needs a dedup_key or a source")
@@ -899,6 +903,14 @@ class SpendLedger:
         return ev["id"]
 
     # ── U: update an OPEN row (refuses if locked; logs every field) ──
+    @staticmethod
+    def _replace_price_estimate(row, changes):
+        """A priced settlement supersedes the provisional API estimate."""
+        from .ledger_money_aggregation import LLM_USD_COLS
+        if row[API_PRICE_ESTIMATE_COLUMN] and any(column in changes for column in LLM_USD_COLS):
+            return {**changes, API_PRICE_ESTIMATE_COLUMN: "0", "price_basis": None, "billed": 1}
+        return changes
+
     @serialize_spend_ledger_mutation
     def update(self, eid, changes, actor="?", reason="", pass_="update"):
         row = self._conn.execute("SELECT * FROM spend_events WHERE id=?", (eid,)).fetchone()
@@ -906,6 +918,7 @@ class SpendLedger:
             raise ValueError(f"no spend event {eid!r}")
         if self._is_locked(row):
             raise LockedError(f"event {eid} is locked (status={row['status']}, period={row['period']}) — use reverse/adjust")
+        changes = self._replace_price_estimate(row, changes)
         applied = 0
         # ATOMIC: the field change and its chained audit row commit together, or neither does. If the audit
         # write fails, ROLL BACK the mutation and re-raise — a changed ledger with no record of the change is
@@ -990,8 +1003,9 @@ class SpendLedger:
         for k in ("id", "row_hash", "prev_hash", "status", "locked", "locked_at", "lock_reason",
                   "revision", "ts_utc", "occurred_at", "recorded_at", "day", "period", "dedup_key"):
             ev.pop(k, None)
+        money_columns = (*USD_COLS, API_PRICE_ESTIMATE_COLUMN)
         if negate:
-            for c in USD_COLS:
+            for c in money_columns:
                 ev[c] = str(-to_dec(row[c]))
         elif delta:
             # A CORRECTION POSTS THE DIFFERENCE, BECAUSE THE ORIGINAL ROW STAYS.
@@ -1006,10 +1020,11 @@ class SpendLedger:
             # Every micro column gets a delta: the ones named in `changes` move to (new - old), and the ones
             # not named move by ZERO. A column omitted from a correction means "unchanged", and the only
             # posting that leaves a running total unchanged is 0 — not a second copy of it.
-            for c in USD_COLS:
+            overrides = self._replace_price_estimate(row, overrides or {})
+            for c in money_columns:
                 want = (overrides or {}).get(c)
                 ev[c] = str(to_dec(want) - to_dec(row[c])) if want is not None else "0"
-            overrides = {k: v for k, v in (overrides or {}).items() if k not in USD_COLS}
+            overrides = {k: v for k, v in (overrides or {}).items() if k not in money_columns}
         ev[kind_field] = eid
         ev["source"] = (row["source"] or "") + (":" + kind_field.split("_")[0])   # distinct id from the original
         ev.update(overrides or {})
@@ -1064,6 +1079,17 @@ class SpendLedger:
         carried across as given; only the micro columns are differenced."""
         return self._clone_for_correction(eid, "adjusts_id", actor, reason, negate=False,
                                           overrides=changes, delta=True)
+
+    @own_spend_ledger_read_scope
+    def budget_effective_event_amount(self, event_id):
+        """A measured call's current budget value, including its replacing corrections."""
+        from .ledger_money_aggregation import LLM_USD_COLS
+        columns = (*LLM_USD_COLS, API_PRICE_ESTIMATE_COLUMN)
+        rows = self._conn.execute(
+            "SELECT " + ",".join(columns) +
+            " FROM spend_events WHERE id=? OR adjusts_id=? OR reverses_id=?",
+            (event_id, event_id, event_id)).fetchall()
+        return sum((to_dec(value) for row in rows for value in row), to_dec(0))
 
     # ── R: read ──
     @own_spend_ledger_read_scope
@@ -1137,6 +1163,7 @@ class SpendLedger:
 
     # ── rollup: cost breakdown, billed vs est-value split (exact micros + usd; voided/reversed excluded) ──
     def rollup(self, group_by=None, since=None, until=None, where=None, include_meta=False):
+        money_columns = (*USD_COLS, API_PRICE_ESTIMATE_COLUMN)
         cols = [group_by] if isinstance(group_by, str) else list(group_by or [])
         for g in cols:
             if g not in self._cols:
@@ -1147,17 +1174,17 @@ class SpendLedger:
         w += " AND COALESCE(status,'') NOT IN ('void')"       # void excluded; a reversed pair nets to 0 via its negation
         from spendguard.store.spend_search.ledger_read_contracts import LedgerReadRequest
         from spendguard.store.spend_search.ledger_read_accessors import resolve_read_ledger_rows as read_ledger_rows
-        request = LedgerReadRequest(columns=tuple(cols) + tuple(f"SUM({SPEND_EVENT_NANO_COLUMNS[c]}) AS {c}" for c in USD_COLS)
+        request = LedgerReadRequest(columns=tuple(cols) + tuple(f"SUM({SPEND_EVENT_NANO_COLUMNS[c]}) AS {c}" for c in money_columns)
             + ("COUNT(*) AS n",), where_sql="1=1" + w, parameters=tuple(args), group_by=tuple(cols))
 
         def pack(row):
-            vals = {c: spend_event_nano_sum_to_decimal(row[len(cols) + i]) for i, c in enumerate(USD_COLS)}
+            vals = {c: spend_event_nano_sum_to_decimal(row[len(cols) + i]) for i, c in enumerate(money_columns)}
             billed = sum((vals[c] for c in BILLED_USD_COLS), Decimal(0))
-            out = {c: float(vals[c]) for c in USD_COLS}
+            out = {c: float(vals[c]) for c in money_columns}
             out.update(billed_usd=float(billed), est_value_usd=float(vals["est_chat_usd"]), n=row[-1])
             return out
         rows = [row.values for row in read_ledger_rows(request, path=self.db_path)]
-        empty = {**{c: 0.0 for c in USD_COLS}, "billed_usd": 0.0, "est_value_usd": 0.0, "n": 0}
+        empty = {**{c: 0.0 for c in money_columns}, "billed_usd": 0.0, "est_value_usd": 0.0, "n": 0}
         if not cols:
             return pack(rows[0]) if rows and rows[0][-1] else empty
         return {(tuple(row[i] for i in range(len(cols))) if len(cols) > 1 else row[0]): pack(row) for row in rows}
@@ -1213,7 +1240,7 @@ class SpendLedger:
 
     @own_spend_ledger_read_scope
     def spent_dec(self, since=None, until=None, where=None, *,
-                  deadline_s=config.LEDGER_QUERY_DEADLINE_S, **filters):
+                  deadline_s=config.LEDGER_QUERY_DEADLINE_S, include_estimates=False, **filters):
         """EXACT Decimal total of COUNTABLE **LLM** spend — batch + realtime ONLY (the LLM cap's number and the
         honest 'what we spent on LLM'). NOT est-value, NOT GPU, NOT the subscription fee: those are separate
         categories with their own accessors (est_value_dec / remote_dec / subscription_dec) and must never be
@@ -1224,17 +1251,18 @@ class SpendLedger:
         the legacy unbounded read. Plain pending writes use a separate committed
         snapshot; expiry raises LedgerQueryDeadline, never an incomplete aggregate."""
         from .ledger_money_aggregation import LLM_USD_COLS
+        cols = LLM_USD_COLS + ((API_PRICE_ESTIMATE_COLUMN,) if include_estimates else ())
         if self._conn is None:
             self._restore_spend_aggregate_connection()
         if deadline_s is None:
-            return self._cat_dec(LLM_USD_COLS, self._COUNTABLE, since=since, until=until, where=where, **filters)
+            return self._cat_dec(cols, self._COUNTABLE, since=since, until=until, where=where, **filters)
         from spendguard.store.spend_search.ledger_read_contracts import LedgerQueryDeadline, ledger_sqlite_error_is_transient
         from .ledger_writer import ledger_connection_commit_deferred, require_ledger_writer_request_live
         if ledger_connection_commit_deferred(self._conn):
             # Never interrupt or dispose the reserved transaction to enforce a
             # read timeout. A late complete read fails the enclosing bulk scope.
             require_ledger_writer_request_live()
-            result = self._cat_dec(LLM_USD_COLS, self._COUNTABLE, since=since, until=until, where=where, **filters)
+            result = self._cat_dec(cols, self._COUNTABLE, since=since, until=until, where=where, **filters)
             require_ledger_writer_request_live()
             return result
         if not math.isfinite(deadline_s) or deadline_s <= 0:
@@ -1252,7 +1280,7 @@ class SpendLedger:
         connection.set_progress_handler(_spend_aggregate_progress_expired,
                                         config.LEDGER_QUERY_PROGRESS_VM_INSTRUCTIONS)
         try:
-            result = self._cat_dec(LLM_USD_COLS, self._COUNTABLE, since=since, until=until,
+            result = self._cat_dec(cols, self._COUNTABLE, since=since, until=until,
                                    where=where, **filters)
             if _spend_aggregate_progress_expired():
                 raise LedgerQueryDeadline(deadline_s)
@@ -1741,10 +1769,11 @@ class SpendLedger:
             where_sql="1=1" + w, parameters=tuple(args)), path=self.db_path)[0]
         return r[0] if r and r[0] else None
 
-    def meta_dec(self, since=None, until=None, where=None):
+    def meta_dec(self, since=None, until=None, where=None, *, include_estimates=False):
         """EXACT total of spendguard's OWN (meta) spend — the is_meta rows, kept on their own cap line."""
         from .ledger_money_aggregation import LLM_USD_COLS
-        return self._bounded_category_total(LLM_USD_COLS, "COALESCE(is_meta,0)=1 AND " + self._NOT_VOID,
+        cols = LLM_USD_COLS + ((API_PRICE_ESTIMATE_COLUMN,) if include_estimates else ())
+        return self._bounded_category_total(cols, "COALESCE(is_meta,0)=1 AND " + self._NOT_VOID,
                              since=since, until=until, where=where)
 
     def count_events(self, where=None, filt="", since=None):

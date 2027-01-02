@@ -41,6 +41,7 @@ def stream_embed_batch_collection(batch_id, *, intent, model=None):
     client = corpus.resolve__oai_client()
     batch = client.batches.retrieve(batch_id)
     state, terminal, file_ids = _validate_embed_batch_lifecycle(batch, batch_id, corpus)
+    notices = corpus.retained_batch_substitutions(batch_id)
     index = None
     try:
         index = sqlite3.connect("")
@@ -75,11 +76,11 @@ def stream_embed_batch_collection(batch_id, *, intent, model=None):
                 verdict["reasons"] = [reason for reason in verdict["reasons"] if reason["code"] != code]
                 verdict["reasons"].append({"code": code, "count": count})
                 records = [(cid, None, {"error": code, "reason": type(exc).__name__})]
-            yield from records
+            yield from _embed_collected_recovery_details(records, index, notices)
             del records
         if verdict["counts"]["missing"]:
             for (cid,) in index.execute("SELECT cid FROM submitted WHERE cid NOT IN (SELECT cid FROM vendor WHERE cid IS NOT NULL)"):
-                yield cid, None, {"error": "MISSING"}
+                yield from _embed_collected_recovery_details([(cid, None, {"error": "MISSING"})], index, notices)
         completed_index, index = index, None
         completed_index.close()
         yield corpus.EmbedCollectionVerdict(verdict)
@@ -96,3 +97,21 @@ def embed_collection_cli_exit_code(semantic_id, result):
     """Signal an incomplete embedding collection."""
     state = result.get("state") if isinstance(result, dict) else None
     return int(semantic_id == "embed_batch_collect" and state == "INCOMPLETE")
+
+
+def _embed_collected_recovery_details(records, index, notices):
+    """Join emissions to their submitted request before asking for recovery facts.
+
+    Only a unique custom-id join identifies a request. Duplicate ids or an
+    unreadable input file cannot establish which model made a vector, so the
+    shared recovery authority receives an unknown request in those cases.
+    The authority also owns legacy submission reconstruction and missing-model
+    observations; embedding collection must not make a second such decision.
+    This annotation happens after validation and does not change vector order,
+    response indices, resource-failure handling, or the collection verdict.
+    """
+    from spendguard.store.call_corpus import batch_collection_recovery_facts
+    for custom_id, vector, info in records:
+        submitted = index.execute("SELECT row FROM submitted WHERE cid=?", (custom_id,)).fetchall()
+        request = json.loads(submitted[0][0]) if len(submitted) == 1 else None
+        yield custom_id, vector, batch_collection_recovery_facts(info, request, notices)

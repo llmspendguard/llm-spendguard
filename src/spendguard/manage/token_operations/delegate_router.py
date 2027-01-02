@@ -538,7 +538,7 @@ def _served_delegate_model_value(execution, estimate, provider, input_tokens, ou
     An executor that reports its model does so as ``served_model``; None there means its CLI did not name one.
     """
     requested_model = estimate["model"]
-    served_model = execution.get("served_model", requested_model)
+    served_model = execution.get("served_model", execution.get("model", requested_model))
     note = ""
     if served_model != requested_model:
         note = f"; requested {requested_model}, which the executor did not run"
@@ -556,7 +556,7 @@ def _assemble_delegate_execution_result(execution, *, result, classification, es
                                         max_lines=None):
     """Validate one execution and assemble the established inline delegate result shape."""
     max_lines = _delegate_result_line_limit(max_lines)
-    result = {**result, "max_lines": max_lines}
+    result = {**result, "max_lines": max_lines, **_delegate_executed_model_disclosure(execution, estimate, result)}
     rejection = validate_delegate_execution_result(
         execution, classification=classification, estimate=estimate)
     if rejection:
@@ -609,6 +609,18 @@ def _assemble_delegate_execution_result(execution, *, result, classification, es
                                           "signals": degraded_signal_lines,
                                           "degraded_tools": degraded_tool_payloads}]
     return completed_result
+
+
+def _delegate_executed_model_disclosure(execution, estimate, result):
+    """Replace a planned substitution claim with the executor's reported identity."""
+    notice = result.get("substitution_notice")
+    if not notice:
+        return {}
+    served = execution.get("served_model", execution.get("model")) or DELEGATE_MODEL_NOT_REPORTED
+    return {"substitution_notice": {**notice, "model_used": served,
+            "planned_model": estimate["model"],
+            "execution_basis": "model reported by executor" if served != DELEGATE_MODEL_NOT_REPORTED else
+            "executor did not report the model; actual model is unknown"}}
 
 
 def _run_delegate_job_to_completion(job_id, plan, prompt, model, timeout, cwd, dirty_before, *,
@@ -825,6 +837,22 @@ def _execute_delegate_cli_request(args, files):
     return result, classification
 
 
+def _delegate_executed_model_line(receipt, estimate):
+    """Name the executor's actual identity before its answer, retaining a changed plan."""
+    planned = estimate.get("model")
+    actual = receipt.get("model") or DELEGATE_MODEL_NOT_REPORTED
+    suffix = f" (planned {planned})" if planned and planned != actual else ""
+    return f"model: {actual}{suffix}"
+
+
+def _print_delegate_execution_identity(result, estimate, release_warning, diagnostic_stream):
+    """Publish actual execution identity before ancillary release diagnostics."""
+    if result["status"] == "executed":
+        print(_delegate_executed_model_line(result["receipt"], estimate), file=diagnostic_stream)
+    if release_warning:
+        print(release_warning, file=diagnostic_stream)
+
+
 def delegate_cli(argv=None):
     import argparse
     from spendguard.platform import platform_accessors as _platform_accessors
@@ -906,12 +934,11 @@ def delegate_cli(argv=None):
     if not args.task:
         parser.error("task is required unless --collect, --status, --recover or --cancel/--kill is supplied")
     release_warning = _delegate_release_state_warning()
-    if release_warning:
-        print(release_warning, file=diagnostic_stream)
     files = [p for p in (args.files or "").split(",") if p]
     result, classification = _execute_delegate_cli_request(args, files)
     classification = result.get("classification") or classification
     estimate = result.get("estimate") or {}
+    _print_delegate_execution_identity(result, estimate, release_warning, diagnostic_stream)
     if result["status"] != "executed":
         print(f"classification: {classification.get('kind', 'error')}"
               f"{(' → ' + str(classification.get('provider'))) if classification.get('provider') else ''}"
@@ -924,6 +951,7 @@ def delegate_cli(argv=None):
         print(f"route: {estimate['plan']} ({estimate['model']})  ::  real API $0.0000  ::  "
               f"est-value {value} on plan{basis}  ::  saved {saved} vs Claude overage", file=diagnostic_stream)
     if result["status"] == "executed":
+        receipt = result["receipt"]
         print(result["execution"]["text"])
         receipt = result["receipt"]
         saved = (f"~${receipt['saved_overage_usd']:.4f}" if receipt["saved_overage_usd"] is not None

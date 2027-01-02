@@ -370,7 +370,8 @@ def _provide_consumer_empty_spend_view(connection):
     from ...ledger import SPEND_EVENT_NANO_COLUMNS
     if connection.execute("SELECT 1 FROM sqlite_master WHERE name=?", (LEDGER_EVENTS_TABLE,)).fetchone():
         return
-    empty_spend_columns = (*SPEND_EVENT_READ_COLUMNS, *SPEND_EVENT_NANO_COLUMNS.values())
+    empty_spend_columns = dict.fromkeys((*SPEND_EVENT_READ_COLUMNS, *SPEND_EVENT_NANO_COLUMNS,
+                                        *SPEND_EVENT_NANO_COLUMNS.values()))
     empty_spend_projection = ",".join(f'NULL AS "{column}"' for column in empty_spend_columns)
     connection.execute(f"CREATE TEMP VIEW {LEDGER_EVENTS_TABLE} AS SELECT {empty_spend_projection} WHERE 0")
 
@@ -418,9 +419,37 @@ def read_consumer_intent_spend(connection, columns, cut, intent, family, prefer_
         return attach_call_time_disclosure(0.0, disclosure)
     if family:
         unfinished = unfinished.matching(lambda call: (call["intent"] or "").startswith(intent))
-    return attach_unfinished_exposure(
-        query_intent_spend_total(connection, columns, cut, intent, family, prefer_column, nano_columns, nano_scale),
-        unfinished)
+    total = query_intent_spend_total(connection, columns, cut, intent, family, prefer_column, nano_columns, nano_scale)
+    corrected = float(total) + _completed_estimate_intent_corrections(connection, columns, cut, intent, family, nano_scale)
+    return attach_unfinished_exposure(_reattach_corpus_call_time_disclosure(corrected, total), unfinished)
+
+
+def _completed_estimate_intent_corrections(connection, columns, cut, intent, family, nano_scale):
+    """Replace a linked call's provisional cap amount with its audited ledger value.
+
+    The original call remains the usage observation. Its money event and all
+    correction deltas carry that call id, so their sum is the current amount.
+    Old schemas and call-only fixtures have no such projection to correct.
+    """
+    from ...ledger import API_PRICE_ESTIMATE_COLUMN, LLM_USD_COLS, SPEND_EVENT_NANO_COLUMNS
+    cut = normalize_ledger_time_bound(cut, "cut")
+    require_ledger_time_bound(cut, "cut")
+    event_columns = {row[1] for row in connection.execute("PRAGMA table_info(spend_events)")}
+    if "cost_basis" not in columns or API_PRICE_ESTIMATE_COLUMN not in event_columns:
+        return 0.0
+    amounts = (*LLM_USD_COLS, API_PRICE_ESTIMATE_COLUMN)
+    value = "+".join(f"COALESCE(e.{SPEND_EVENT_NANO_COLUMNS[column]},0)" for column in amounts)
+    predicate = "substr(c.intent,1,length(?))=?" if family else "c.intent=?"
+    parameters = (intent, intent) if family else (intent,)
+    time_predicate, time_parameters = ledger_nullable_call_time_predicate("c.ts", cut)
+    result = connection.execute(
+        "SELECT SUM((SELECT SUM(" + value + ") FROM spend_events e WHERE e.call_id=c.id) "
+        "- COALESCE(c.cost_nano,ROUND(c.cost*?))) FROM calls c "
+        "WHERE " + predicate + " AND " + time_predicate + " "
+        "AND EXISTS (SELECT 1 FROM spend_events e WHERE e.call_id=c.id)",
+        (nano_scale, *parameters, *time_parameters)).fetchone()[0]
+    return _attach_corpus_call_time_disclosure(
+        float(result or 0) / nano_scale, connection, (("cut", ">=", _applied_call_time_bound(cut)),))
 
 
 def expired_sqlite_read_exception(error, time_budget):
