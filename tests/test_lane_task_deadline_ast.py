@@ -23,6 +23,12 @@ LIFECYCLE_CLOCKS = {
     "broker_ensure_running",
     "read_pool_rate_limits",
     "_terminate",
+    # Pool teardown starts only after admitted calls drain; this bounds process
+    # maintenance, independently of every caller's TaskDeadlines.
+    "pool_shutdown",
+    # Broker teardown likewise begins after answers drain and bounds only the
+    # owner process's transport and worker cleanup, never a caller's task.
+    "broker_shutdown",
 }
 
 
