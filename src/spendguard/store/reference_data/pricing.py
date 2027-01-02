@@ -568,26 +568,42 @@ def price(model: str, provider: str = None, *, as_of=None) -> dict:
     )
 
 
-def price_or_estimated_bound(model, provider):
-    """Return a known rate or a conservative provider-scoped rate card with a plain basis."""
+def price_or_estimated_bound(model, provider, *, kind="text"):
+    """Return a known rate or a same-kind current-vendor estimate.
+
+    Uncatalogued names use the caller's declared kind (chat/text by default); a recorded
+    kind always wins. This keeps future chat names estimable without borrowing embedding prices.
+    """
     try:
         known = price(model, provider=provider)
         if provider is None or known.get("provider") in (None, provider):
             return known, None
-    except PriceUnknownError:
+    except KeyError:
         pass
-    for scope, cards in ((f"{provider} catalog and synced prices",
-                         [card for card in PRICING.values() if card.get("provider") == provider]),
-                         ("all catalog and synced prices", list(PRICING.values()))):
-        candidates = [card for card in cards if card.get("in_") is not None and card.get("out") is not None]
-        if not candidates:
+    from . import model_catalog
+    record = model_catalog.model_record(model) or {}
+    provider = provider or record.get("provider")
+    kind = (record.get("availability") or {}).get("kind") or (record.get("capabilities") or {}).get("mode") or kind
+    kind = "text" if kind == "chat" else kind
+    cards = []
+    for identifier, candidate in model_catalog.all_records(offered_only=True).items():
+        fact = candidate.get("availability") or {}
+        candidate_kind = fact.get("kind") or (candidate.get("capabilities") or {}).get("mode")
+        candidate_kind = "text" if candidate_kind == "chat" else candidate_kind
+        if ((provider is not None and candidate.get("provider") != provider) or
+                candidate_kind != kind or fact.get("state", "current") != "current"):
             continue
+        card = PRICING.get(identifier)
+        if card:
+            cards.append(card)
+    candidates = [card for card in cards if card.get("in_") is not None and card.get("out") is not None]
+    if candidates:
         fields = ("in_", "out", "cached_in", "cache_write", "cache_write_1h", "cache_write_12h")
         bound = {field: max((card.get(field) or 0 for card in candidates), default=0) for field in fields}
         bound["batch_in"] = max((card.get("batch_in") or card["in_"] for card in candidates), default=0)
         bound["batch_out"] = max((card.get("batch_out") or card["out"] for card in candidates), default=0)
         bound["provider"] = provider
-        return bound, (f"estimated price from highest {scope} per-token rates; "
+        return bound, (f"estimated price from highest current {provider} {kind} catalog and synced prices per-token rates; "
                        "add a sourced price fact through model catalog authoring or sync")
     raise PriceUnknownError(f"no catalog or synced prices available to estimate {model!r}")
 

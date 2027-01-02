@@ -46,15 +46,18 @@ def main():
     ck("every returned model is catalog mode=='embedding'", all(_mode(m) == "embedding" for _p, m in allm), str(allm))
     ck("covers openai + gemini + voyage (the wired providers)", {"openai", "gemini", "voyage"} <= provs, str(provs))
 
-    # ── sorted cheapest-input first (so a caller taking [0] gets the cheapest) ──
-    ins = [(model_catalog.model_record(m) or {}).get("price", {}).get("in_") for _p, m in allm]
-    ck("sorted by input price ascending", ins == sorted(ins), str(ins))
+    # Automatic choices prefer current models; price orders each lifecycle group.
+    ins = [((model_catalog.model_record(m) or {}).get("availability", {}).get("state", "current") != "current",
+            (model_catalog.model_record(m) or {}).get("price", {}).get("in_")) for _p, m in allm]
+    ck("current first, then input price ascending", ins == sorted(ins), str(ins))
 
     # ── per-provider filtering ──
-    ck("embedding_models('voyage') → every Voyage embedding",
+    ck("embedding_models('voyage') → every offered Voyage embedding",
        set(model_catalog.embedding_models("voyage"))
        == {("voyage", m) for m, rec in model_catalog.all_records().items()
-           if rec.get("provider") == "voyage" and rec.get("capabilities", {}).get("mode") == "embedding"},
+           if rec.get("provider") == "voyage" and rec.get("capabilities", {}).get("mode") == "embedding"
+           and not model_catalog.catalog_model_stopped(rec)
+           and not (rec.get("availability") or {}).get("answer_only")},
        str(model_catalog.embedding_models("voyage")))
     ck("embedding_models('nope') → [] (honest absence, no fallback)", model_catalog.embedding_models("nope") == [])
 

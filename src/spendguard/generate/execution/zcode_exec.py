@@ -48,7 +48,7 @@ def _zcode_run_result(completed, started_at, agentic):
     result = {"text": response_text, "in_tok": in_tok, "out_tok": out_tok,
               "in_tok_basis": vendor_input_token_basis(in_tok),
               "latency": time.monotonic() - started_at,
-              "error": None if response_text else "zcode produced no parseable response"}
+              "error": None if agentic or response_text else "zcode produced no parseable response"}
     if agentic:
         return agent_turn_result({**result, "served_model": served_model}, turn_status, turn_detail)
     return result if response_text else {"error": result["error"]}
@@ -108,7 +108,8 @@ def run_prompt(prompt, system=None, model=None, timeout=TIMEOUT_S, reasoning=Non
             return {"error": str(error)}
 
         if completed.returncode != 0:
-            return {"error": completed.stderr or completed.stdout or "zcode exited non-zero"}
+            return {"error": completed.stderr or completed.stdout or "zcode exited non-zero",
+                    "exit_status": completed.returncode}
         return _zcode_run_result(completed, started_at, agentic)
     finally:
         if neutral_directory is not None:

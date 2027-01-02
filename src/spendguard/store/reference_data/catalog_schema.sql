@@ -5,6 +5,7 @@ CREATE TABLE models (
     provider TEXT NOT NULL,
     retired_alias_of TEXT,
     successor TEXT,
+    availability TEXT,
     metered_id TEXT,
     price TEXT,
     price_error TEXT,

@@ -36,12 +36,12 @@ def provider_for(model):
     plugin whose prefix overlaps a built-in can't resolve by dict order and silently bill the wrong vendor."""
     if not isinstance(model, str) or not model.strip():
         raise ValueError(f"model must be a non-empty id or 'provider:model' — got {model!r}")
-    if ":" in model:
-        return model.split(":", 1)[0]
     from spendguard.store.reference_data.model_catalog import all_records
     record = all_records().get(model)
     if record is not None:
         return record["provider"]
+    if ":" in model:
+        return model.split(":", 1)[0]
     best_name, best_len = None, -1
     for name, p in PROVIDERS.items():
         prefixes = p["prefixes"]

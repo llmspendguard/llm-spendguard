@@ -85,10 +85,28 @@ def _preflight_partition(vlist):
     is refused only when NOTHING is callable. Re-checked on EVERY call, never memoized, so a mid-process change is
     caught on the next call. Cheap: served_check is cache-first ($0) and a clean served id makes no agentic call."""
     import spendguard.manage.admission.admission_accessors as model_preflight
-    rows = {r.get("spec"): r for r in model_preflight.resolve_preflight_models([f"{v}:{m}" for v, m in vlist])}
+    resolved = {}
+    decisions = {}
+    for vendor, requested in vlist:
+        decision = {}
+        resolved[(vendor, requested)] = _execution_accessors.resolve_request_model_successor(vendor, requested, decision, kind="chat")
+        decisions[(vendor, requested)] = decision
+    rows = {r.get("spec"): r for r in model_preflight.resolve_preflight_models(
+        [f"{v}:{resolved[(v, m)]}" for v, m in vlist])}
     usable, unmet = [], []
     for v, m in vlist:
-        r = rows.get(f"{v}:{m}")
+        decision = decisions[(v, m)]
+        r = rows.get(f"{v}:{resolved[(v, m)]}")
+        if decision.get("error"):
+            unmet.append({"spec": f"{v}:{m}", "provider": v, "model": m, "usable": False, **decision})
+            continue
+        if r and not r.get("usable") and r.get("price") is None:
+            try:
+                pricing.price_or_estimated_bound(resolved[(v, m)], v)
+            except KeyError:
+                pass
+            else:
+                r = {**r, "usable": True}
         if r is None or r.get("usable"):     # no row is not a NO — let the actual call surface it, don't drop silently
             usable.append((v, m))
         else:
@@ -103,7 +121,8 @@ def _inject_unmet(fan, unmet_rows):
     un-meet it). The un-called models cost $0 and carry no text (the Result invariant holds)."""
     for r in unmet_rows:
         res = _execution_accessors.Result(_execution_accessors.PREFLIGHT_UNMET, r.get("provider") or "?", r.get("model") or "?",
-                                 error=r.get("note") or "not callable as written (failed preflight)")
+                                 error=r.get("error") or r.get("note") or "not callable as written (failed preflight)",
+                                 substitution_notice=r.get("substitution_notice"))
         fan["results"].append(res)
         fan["failed"].append(res)
     if unmet_rows and "need" not in fan:     # 'need' present ⇒ mode='first'; absent ⇒ mode='all'
@@ -156,7 +175,7 @@ def _is_metered(vendor):
         return True                    # unknown → treat as metered (conservative: never under-count a budget)
 
 
-def _estimate_metered(vlist, prompt, system, est_output_tokens):
+def _estimate_metered(vlist, prompt, system, est_output_tokens, price_basis=None):
     """(total_usd, {vendor:usd|None}, [unpriced_vendor]) — the zero-spend pre-flight estimate of the metered
     vendors only. Lanes are $0 and omitted; a metered vendor whose price can't be looked up gets detail None and
     is listed in `unpriced` (so a budget guard can refuse rather than read the gap as $0). Deliberately coarse
@@ -169,7 +188,20 @@ def _estimate_metered(vlist, prompt, system, est_output_tokens):
             detail[vendor] = 0.0
             continue
         try:
-            raw = pricing.realtime_cost(model, in_tok, out_tok)
+            decision = {}
+            used = _execution_accessors.resolve_request_model_successor(vendor, model, decision, kind="chat")
+            if decision.get("error"):
+                raise ValueError(decision["error"])
+            try:
+                raw = pricing.realtime_cost(used, in_tok, out_tok, provider=vendor)
+            except KeyError:
+                raw = None
+            basis = None
+            if raw is None:
+                card, basis = pricing.price_or_estimated_bound(used, vendor)
+                raw = pricing.price_card_token_cost(card, in_tok, out_tok, 0, False, model=used)
+            if price_basis is not None:
+                price_basis[vendor] = basis
         except Exception:
             raw = None
         if raw is None:
@@ -189,10 +221,11 @@ class AskResult:
     """The honest outcome of a cross-LLM query. Thin, read-only view over a vendor_call fan-out dict; every
     property that could leak a failure-as-answer is guarded by vendor_call's own Result.text invariant."""
 
-    __slots__ = ("_fan", "mode", "estimate", "run_id")
+    __slots__ = ("_fan", "mode", "estimate", "run_id", "estimate_basis")
 
-    def __init__(self, fan, mode, estimate=None):
+    def __init__(self, fan, mode, estimate=None, estimate_basis=None):
         self._fan, self.mode, self.estimate = fan, mode, estimate
+        self.estimate_basis = estimate_basis
         # STORED, not a getter. The run's id is DATA copied off the fan-out dict — deliberately an attribute,
         # not a run_id() method, so it never shares a bare CALLABLE name with vendor_call.run_id, which GENERATES
         # the process run id (NAME_REGISTRY: run_id=COLLISION — a reader and a generator are different jobs).
@@ -254,12 +287,15 @@ class AskResult:
         return {
             "run_id": self.run_id, "mode": self.mode, "complete": self.complete,
             "n": self.n, "n_ok": self.n_ok, "cost": self.cost, "estimate": self.estimate,
+            **({"estimate_basis": self.estimate_basis} if self.estimate_basis else {}),
             "results": [
                 ({"vendor": r.vendor, "model": r.model, "kind": r.kind, "text": r.text,
                   "cost": r.cost, "latency": round(r.latency, 2), "elapsed_s": r.elapsed_s,
                   "attempts": r.attempts, "run_id": r.run_id, "in_tok": r.in_tok, "out_tok": r.out_tok,
                   "in_tok_basis": r.in_tok_basis, "prompt_consumption": r.prompt_consumption,
-                  **r.deadline_fields} if r.ok else
+                  **r.deadline_fields,
+                  **{key: getattr(r, key) for key in ("substitution_notice", "setting_warnings")
+                     if getattr(r, key) is not None}} if r.ok else
                  # FULL failure detail honestreview logs verbatim — http_status separates a 429/529 overload from a
                  # 400 rejection, provider_error carries the vendor's real reason, attempts/finish_reason/text_head
                  # say what happened. A failed vendor still NEVER carries `text` (no false success on the wire).
@@ -269,7 +305,9 @@ class AskResult:
                   "attempts": r.attempts, "text_head": r.text_head, "in_tok": r.in_tok, "out_tok": r.out_tok,
                   "elapsed_s": r.elapsed_s, "latency": round(r.latency, 2), "run_id": r.run_id,
                   "in_tok_basis": r.in_tok_basis, "prompt_consumption": r.prompt_consumption,
-                  **r.deadline_fields})
+                  **r.deadline_fields,
+                  **{key: getattr(r, key) for key in ("substitution_notice", "setting_warnings")
+                     if getattr(r, key) is not None}})
                 for r in self._fan["results"]],
         }
 
@@ -316,10 +354,16 @@ def ask(prompt, *, vendors=None, n=None, schema=None, system=None, purpose="ask"
         # the result, so one bad id no longer refuses the WHOLE batch. The batch is refused (ModelPreflightRefused)
         # ONLY when NOTHING is callable — there is then no partial coverage to give. A stale/unpriced id still never
         # costs a run of failures: it is never called at all.
+        requested = vlist
         vlist, unmet = _preflight_partition(vlist)
         if not vlist:
+            if budget_usd is not None:
+                estimate, detail, unpriced = _estimate_metered(requested, prompt, system, est_output_tokens)
+                if unpriced or estimate > float(budget_usd):
+                    raise BudgetRefused(estimate, float(budget_usd), detail)
             raise ModelPreflightRefused(unmet)
-    estimate, detail, unpriced = _estimate_metered(vlist, prompt, system, est_output_tokens)
+    estimate_basis = {}
+    estimate, detail, unpriced = _estimate_metered(vlist, prompt, system, est_output_tokens, estimate_basis)
     if budget_usd is not None and (estimate > float(budget_usd) or unpriced):
         # Refuse on EITHER an over-budget estimate OR an unpriceable metered vendor: a vendor whose price we
         # cannot look up estimates to $0, and a $0 estimate would sail past any budget and then spend unbounded.
@@ -341,7 +385,7 @@ def ask(prompt, *, vendors=None, n=None, schema=None, system=None, purpose="ask"
             for result in fan.get("results", []):
                 if result.kind == _execution_accessors.GATE_REFUSED:
                     raise _admission_refusal_errors.SpendGateRefused(result.error)
-        return AskResult(_inject_unmet(fan, unmet), mode, estimate=estimate)
+        return AskResult(_inject_unmet(fan, unmet), mode, estimate=estimate, estimate_basis=estimate_basis)
 
 
 _ASK_VISION_MAX_TOTAL_IMAGE_BYTES = 48 * 1024 * 1024   # bound total image bytes before load so the estimate can't OOM

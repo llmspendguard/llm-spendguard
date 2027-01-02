@@ -43,14 +43,15 @@ def _cheapest_priced_routable_chat():
     typesafe/jev) is uncallable, so it must NEVER serve an unnamed call even though it may be the cheapest priced
     chat model overall."""
     rows = []
-    for record_id, record in model_catalog.all_records().items():
+    for record_id, record in model_catalog.all_records(offered_only=True).items():
         capabilities = record.get("capabilities") or {}
         model_id = record.get("metered_id") or record_id
         price_in = (record.get("price") or {}).get("in_")
         if capabilities.get("mode") == "chat" and price_in is not None and _routable(model_id):
-            rows.append((price_in, model_id))
-    rows.sort(key=lambda row: (row[0], str(row[1])))
-    return rows
+            rows.append(((record.get("availability") or {}).get("state", "current") != "current",
+                         price_in, model_id))
+    rows.sort()
+    return [(price_in, model_id) for _, price_in, model_id in rows]
 
 
 _priced_routable_chat = _cheapest_priced_routable_chat()

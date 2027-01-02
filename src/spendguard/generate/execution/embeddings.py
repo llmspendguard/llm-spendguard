@@ -1,6 +1,7 @@
 """Embedding execution surfaces and checkpoint lifecycle."""
 
 import time
+from contextlib import nullcontext
 
 from ... import config
 from spendguard.store.reference_data.model_catalog import embedding_input_limits
@@ -96,7 +97,9 @@ def _embed_default_model():
         return _DEFAULT_EMBED_MODEL
 
 
-def embed(texts, model=None, *, dimensions=None, max_batch=None, timeout_s=None, checkpoint=None):
+
+def embed(texts, model=None, *, dimensions=None, max_batch=None, timeout_s=None, checkpoint=None,
+          _successor_notice=None):
     """The first-class REALTIME embedding surface — embed a list of texts on an OpenAI-COMPATIBLE provider (openai
     + gemini today; both speak /embeddings), gated + priced + metered exactly like adapters.call (the gate already
     intercepts .embeddings.create). `model` defaults to the DECLARED advisor.embed_model (env
@@ -126,19 +129,25 @@ def embed(texts, model=None, *, dimensions=None, max_batch=None, timeout_s=None,
     timeout_s = timeout_s or _EMBED_TIMEOUT_S
     base = {"vectors": [], "model": raw, "dims": dimensions, "n": len(items),
             "checkpoint": checkpoint, "failed": [], "error": None}
+    if _successor_notice:
+        base["substitution_notice"] = _successor_notice
     if not prov or prov == _gp.UNKNOWN_PROVIDER:
         return {**base, "error": f"cannot resolve a provider for {model!r} — pass 'provider:model'"}
     if not items:
         return base
+    from . import vendor_call
+    raw = vendor_call.resolve_request_successor(prov, raw, base)
+    if base["error"]:
+        return base
+    base["model"] = raw
     keys = [_hl.sha256(t.encode("utf-8", "replace")).hexdigest() for t in items]
     _n = max(1, int(max_batch or _EMBED_MAX_BATCH))
     from ... import model_catalog as _mc
     _ceiling = _mc.embed_batch_ceiling(raw)                        # provider-enforced cap from the catalog SSOT (None if uncurated)
     _input_limits = embedding_input_limits(raw)
     _input_token_limit = _input_limits["token_limit"]
-    if _ceiling and _n > _ceiling:
-        _n = _ceiling                                             # a caller CANNOT exceed it by accident — over the cap 400s the
-        #                                                           WHOLE chunk (every input in it fails), so clamp, never trust max_batch
+    # Clamp to the provider's recorded request limit before building any chunk.
+    _n = min(_n, _ceiling) if _ceiling else _n
     if checkpoint is None and len(items) > _n:
         _ck = _hl.sha256(f"{raw}|{len(items)}|{keys[0]}|{keys[-1]}".encode()).hexdigest()[:10]
         checkpoint = str(_embed_checkpoint_path(f"embed_{raw}_{_ck}.jsonl"))  # durable by default for a multi-request run
@@ -147,7 +156,21 @@ def embed(texts, model=None, *, dimensions=None, max_batch=None, timeout_s=None,
             gc_embed_checkpoints(apply=True, keep_path=checkpoint, include_legacy_top_level=False)  # BOUND the marked
         except Exception:                                             # OWN temp files (unlike codex's, which is why that
             pass                                                      # gc is opt-in). A gc failure never breaks the run.
-    base["checkpoint"] = checkpoint
+    owner = {"provider": prov, "model": raw, "dimensions": dimensions}
+    if checkpoint:
+        from pathlib import Path
+        original_checkpoint = Path(checkpoint)
+        if original_checkpoint.exists():
+            with original_checkpoint.open() as existing:
+                rows = [_json.loads(line) for line in existing if line.strip()]
+            if any(row.get("owner") != owner for row in rows):
+                identity = _hl.sha256(_json.dumps(owner, sort_keys=True).encode()).hexdigest()
+                checkpoint = original_checkpoint.with_name(
+                    f"{original_checkpoint.stem}.{identity}{original_checkpoint.suffix}")
+                base["checkpoint_notice"] = (
+                    f"Checkpoint {original_checkpoint} belongs to another model or dimensions; left untouched. "
+                    f"Starting {checkpoint}. Stored vectors must be made again with the new model.")
+    base["checkpoint"] = str(checkpoint) if checkpoint else None
     done = {}                                                          # sha(text) -> vector, seeded from the checkpoint
     if checkpoint:
         try:
@@ -156,12 +179,13 @@ def embed(texts, model=None, *, dimensions=None, max_batch=None, timeout_s=None,
                     line = line.strip()
                     if line:
                         row = _json.loads(line)
+                        if row.get("owner") != owner:
+                            return {**base, "error": "checkpoint ownership does not match the requested model"}
                         done[row["k"]] = row["v"]
         except FileNotFoundError:
             pass
     _extra = {"dimensions": dimensions} if dimensions else {}
-    import spendguard.manage.admission.admission_accessors as _g
-    _stop = _g.resolve_deliberate_stop_types()
+    _stop = _gp.resolve_deliberate_stop_types()
     try:
         c = _oai_compat_client(prov, timeout_s)
     except Exception as e:
@@ -185,6 +209,7 @@ def embed(texts, model=None, *, dimensions=None, max_batch=None, timeout_s=None,
                                "limit — split it"})
                 continue
         todo.append(i)
+    missing_model_error = None
     def _embed_one(grp):
         """Embed one group, writing vectors to `done`/checkpoint and failures to `failed`. On a (non-stop) REJECTION,
         BISECT and recurse — the PROVIDER's accept/reject is the oracle for the workable batch size, so NO error text
@@ -194,11 +219,17 @@ def embed(texts, model=None, *, dimensions=None, max_batch=None, timeout_s=None,
         ours about why) tells the caller what is wrong, and re-running retries only the failed items. Never
         double-pays: a rejected request billed nothing. Returns the largest sub-group size that SUCCEEDED (0 if
         none), so the outer loop can shrink _n for the rest of the run."""
+        nonlocal missing_model_error
+        if missing_model_error is not None:
+            return 0
         try:
             r = c.embeddings.create(model=raw, input=[items[i] for i in grp], **_extra)   # gate meters this
         except Exception as e:
             if isinstance(e, _stop):
                 raise                                                 # a spend refusal / cap HALTS — never isolated
+            if vendor_call.is_model_not_found_result(e):
+                missing_model_error = e
+                return 0
             if len(grp) <= 1:
                 failed.append({"i": grp[0], "reason": str(e)[:160]})  # bisected to one input, still refused → record its reason
                 return 0
@@ -210,8 +241,8 @@ def embed(texts, model=None, *, dimensions=None, max_batch=None, timeout_s=None,
         # TypeError: int(None) on gemini/voyage, crashing every embedding call to those providers.
         vecs = {(int(d.index) if getattr(d, "index", None) is not None else j): list(d.embedding)
                 for j, d in enumerate(r.data)}                         # index is CHUNK-relative → map to the group
-        _fh = open(checkpoint, "a") if checkpoint else None           # append this chunk BEFORE the next → durable
-        try:
+        # Append this chunk before the next request. The context also closes on failed writes.
+        with (open(checkpoint, "a") if checkpoint else nullcontext()) as _fh:
             for j, i in enumerate(grp):
                 v = vecs.get(j)
                 if v is None:
@@ -221,15 +252,20 @@ def embed(texts, model=None, *, dimensions=None, max_batch=None, timeout_s=None,
                     continue
                 done[keys[i]] = v
                 if _fh:
-                    _fh.write(_json.dumps({"k": keys[i], "v": v}) + "\n")
-        finally:
-            if _fh:
-                _fh.close()
+                    _fh.write(_json.dumps({"k": keys[i], "v": v, "owner": owner}) + "\n")
         return len(grp)
     i0 = 0                                                            # chunk at _n; a group that only succeeds SMALLER
     while i0 < len(todo):                                             # shrinks _n for the rest (adapts to a real cap)
         grp = todo[i0:i0 + _n]
         w = _embed_one(grp)
+        if missing_model_error is not None:
+            successor = vendor_call.resolve_request_successor(prov, raw, base, rejected=missing_model_error)
+            if successor != raw and not _successor_notice:
+                return embed(items, f"{prov}:{successor}", dimensions=dimensions, max_batch=max_batch,
+                             timeout_s=timeout_s, checkpoint=checkpoint,
+                             _successor_notice=base.get("substitution_notice"))
+            return {**base, "vectors": [None] * len(items),
+                    "error": base.get("error") or str(missing_model_error)}
         i0 += len(grp)
         if 0 < w < len(grp):                                         # REJECTED: the group only went through at a size
             #                                                          SMALLER than the one attempted. Compare to len(grp),
@@ -362,6 +398,10 @@ def embed_batch(texts, model=None, *, dimensions=None, jsonl_path=None, cap_doll
     if not jsonl_path:                                               # a stable, content-derived name (so a re-run reuses it)
         _tag = _hl.sha256(f"{raw}|{len(items)}|{items[0][:80]}|{items[-1][:80]}".encode("utf-8", "replace")).hexdigest()[:10]
         jsonl_path = str(_embed_checkpoint_path(f"embed_batch_{raw}_{_tag}.jsonl"))
+    from . import vendor_call
+    raw = vendor_call.resolve_request_successor(prov, raw, base, lane=vendor_call.BATCH_UNSERVED_LANE)
+    if base["error"]:
+        return base
     try:
         with open(jsonl_path, "w") as fh:
             for i, t in enumerate(items):
@@ -373,12 +413,19 @@ def embed_batch(texts, model=None, *, dimensions=None, jsonl_path=None, cap_doll
         from . import submit as _submit
         bid = _submit.guarded_submit(jsonl_path, model=raw, cap_dollars=cap_dollars, batch=True,
                                      submit=submit, endpoint="/v1/embeddings", preflight=preflight)
+        notice = getattr(bid, "substitution_notice", None)
+        if notice:
+            base["substitution_notice"] = notice
         return {**base, "batch_id": bid, "jsonl": jsonl_path}
     except Exception as e:
         import spendguard.manage.admission.admission_accessors as _g2
         if isinstance(e, _g2.resolve_deliberate_stop_types()):
             raise                                                     # a cap refusal HALTS — never a silent partial
-        return {**base, "jsonl": jsonl_path, "error": str(e)[:200]}
+        if getattr(e, "substitution_notices", None):
+            base["substitution_notices"] = e.substitution_notices
+            if len(e.substitution_notices) == 1:
+                base["substitution_notice"] = e.substitution_notices[0]
+        return {**base, "jsonl": jsonl_path, "error": str(e)}
 
 
 def collect_embed_batch(batch_id, *, intent, model=None):

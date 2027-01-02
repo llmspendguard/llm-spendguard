@@ -138,7 +138,8 @@ def main():
     for omitted_id in omitted_from_price_table:
         omitted_record = baseline_records[omitted_id]
         assert (omitted_record.get("price_error") or omitted_record.get("billing_exempt_reason")
-                or omitted_record.get("retired_alias_of")), (
+                or omitted_record.get("retired_alias_of")
+                or (omitted_record.get("availability") or {}).get("answer_only")), (
             f"{omitted_id} is omitted from the price table but declares no price_error, billing_exempt_reason, "
             f"or retired_alias_of — a silent drop")
     expected_unit_prices = baseline_document.get("unit_prices") or {}

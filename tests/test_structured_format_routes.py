@@ -25,7 +25,8 @@ ROUTE_SCHEMA_DIALECT_MARKER = "draft-marker"
 def _documented_chat_model():
     routes = model_catalog.catalog_pricing_metadata("structured_formats")["routes"]
     return next(model for model, facts in routes.items()
-                if facts.get("chat", {}).get("method") == "chat_json_schema")
+                if facts.get("chat", {}).get("method") == "chat_json_schema"
+                and not model_catalog.catalog_model_stopped(model_catalog.model_record(model) or {}))
 
 
 def _responses_only_model():
@@ -133,6 +134,7 @@ def test_compat_schema_rejection_uses_recorded_json_object_fallback_once():
 
 def test_every_catalogued_text_model_has_sourced_route_facts_and_keeps_vendor_shape():
     catalog = model_catalog.catalog_seed_document(read_only=True)
+    assert not model_catalog.validate_catalog_answers(catalog["models"])
     routes = catalog["structured_formats"]["routes"]
     shape = {"type": "object", "properties": {"value": {"type": "string"}}, "required": ["value"]}
     everyday_shapes = {
@@ -152,6 +154,8 @@ def test_every_catalogued_text_model_has_sourced_route_facts_and_keeps_vendor_sh
                      "required": ["value"]},
     }
     for model, record in catalog["models"].items():
+        if (record.get("availability") or {}).get("answer_only"):
+            continue  # Historical answers have no inference format contract.
         model_routes = routes.get(model)
         assert model_routes, model
         model_fact = model_routes.get("_model")
@@ -188,9 +192,14 @@ def test_every_catalogued_text_model_has_sourced_route_facts_and_keeps_vendor_sh
 
 def test_every_model_has_exactly_one_format_disposition():
     catalog = model_catalog.catalog_seed_document(read_only=True)
+    assert not model_catalog.validate_catalog_answers(catalog["models"])
     routes = catalog["structured_formats"]["routes"]
-    assert set(routes) == set(catalog["models"])
+    inference_models = {model for model, record in catalog["models"].items()
+                        if not (record.get("availability") or {}).get("answer_only")}
+    assert inference_models <= set(routes) <= set(catalog["models"])
     for model, record in catalog["models"].items():
+        if (record.get("availability") or {}).get("answer_only"):
+            continue  # Historical answers have no inference format contract.
         facts = routes[model]
         if "_model" in facts:
             assert set(facts) == {"_model"}, (model, facts)

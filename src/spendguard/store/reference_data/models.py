@@ -178,6 +178,11 @@ def profile(model):
     model = canonical_model_id(model)
     p = _family(model)
     p["model"] = model
+    from . import model_catalog
+    declared = model_catalog.reasoning(model) or {}
+    for authored, applied in (("effort_ok", "reasoning_effort_ok"), ("reasoning_floor", "reasoning_floor")):
+        if declared.get(authored) is not None and p.get("reasoning") is None:
+            p[applied] = declared[authored]
     f = facts(model)
     for k, (v, _c, _src, _ver) in f.items():
         p[k] = v
@@ -210,8 +215,10 @@ def normalize_reasoning(model, level):
     # and never forces one. 'minimal' maps to the model's measured floor when it has one (Gemini: 'minimal' 400s →
     # 'none'). A model with neither a floor nor reasoning_effort_ok is a verified NON-reasoning model → drop the param.
     if prof.get("reasoning_effort_ok"):
-        return prof.get("reasoning_floor") if lv == "minimal" else lv
-    return None                                   # verified NON-reasoning model (gpt-4, claude-haiku) → no effort param
+        return (prof.get("reasoning_floor") or lv) if lv == "minimal" else lv
+    if prof.get("reasoning_effort_ok") is False:
+        return None
+    return level                                  # no fact: let the provider's unsupported-setting path decide
 
 
 def tokens_param(model, *, dialect=None):
@@ -508,6 +515,10 @@ def heal_reasoning(model, kw, err):
         # wrong value into the fact store as VERIFIED — poisoning every later call for this model. The
         # provider says which parameter it rejected in a typed field; that is what gets read.
         return False
+    body = getattr(err, "body", None)
+    rejection = body.get("error", body) if isinstance(body, dict) else {}
+    if isinstance(rejection, dict) and rejection.get("code") == "unsupported_parameter":
+        return False  # The typed refusal rules out every value; let the setting-drop path report it.
     sent = kw.get("reasoning_effort")
     want = profile(model).get("reasoning")
     if want and want not in ("?", sent):

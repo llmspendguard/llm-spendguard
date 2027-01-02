@@ -355,17 +355,26 @@ def _estimate_route(task, files, classification, intent):
     if not model or not spec:
         return {"error": f"configured plan {plan!r} has no runnable lane/model"}
     model, notice = lane_balance.resolve_delegate_served_model(spec["provider"], model, plan)
+    if notice and notice.get("error"):
+        return {"error": notice["error"], "model": model, "substitution_notice": notice}
     in_tok, out_tok, out_basis = _estimated_tokens(task, files, spec["provider"], model, intent)
     try:
-        est_value = float(pricing.realtime_cost(model, in_tok, out_tok, provider=spec["provider"]) or 0)
-    except (KeyError, TypeError, ValueError):
-        return {"error": f"configured model {model!r} is unpriced; cannot produce an honest estimate",
-                "model": model, "substitution_notice": notice}
+        try:
+            est_value = pricing.realtime_cost(model, in_tok, out_tok, provider=spec["provider"])
+        except KeyError:
+            est_value = None
+        price_basis = None
+        if est_value is None:
+            card, price_basis = pricing.price_or_estimated_bound(model, spec["provider"])
+            est_value = pricing.price_card_token_cost(card, in_tok, out_tok, 0, False, model=model)
+    except pricing.PriceUnknownError:
+        est_value = None
+        price_basis = "price not known: no priced current model of this vendor and kind; plan execution remains available"
     ratio = _measured_claude_overage_ratio()
     return {"plan": plan, "model": model, "substitution_notice": notice,
             "input_tokens": in_tok, "output_tokens": out_tok,
-            "output_basis": out_basis, "real_api_usd": 0.0, "est_value_usd": est_value,
-            "saved_overage_usd": (est_value * ratio if ratio is not None else None),
+            "output_basis": out_basis, "price_basis": price_basis, "real_api_usd": 0.0, "est_value_usd": est_value,
+            "saved_overage_usd": (est_value * ratio if ratio is not None and est_value is not None else None),
             "saved_overage_basis": "ledger counterfactual" if ratio is not None else "unavailable"}
 
 
@@ -545,10 +554,13 @@ def _served_delegate_model_value(execution, estimate, provider, input_tokens, ou
         value = pricing.realtime_cost(model, input_tokens, output_tokens, provider=provider)
         basis = None
     except pricing.PriceUnknownError:
-        value, basis = pricing.estimated_model_token_cost(model, provider, input_tokens, output_tokens)
+        try:
+            value, basis = pricing.estimated_model_token_cost(model, provider, input_tokens, output_tokens)
+        except pricing.PriceUnknownError:
+            value, basis = None, estimate.get("price_basis") or "price not known"
     if basis:
         note += f"; {basis}"
-    return served_model or DELEGATE_MODEL_NOT_REPORTED, float(value or 0), note
+    return served_model or DELEGATE_MODEL_NOT_REPORTED, float(value) if value is not None else None, note
 
 
 def _assemble_delegate_execution_result(execution, *, result, classification, estimate, intent, changed_files,
@@ -559,9 +571,9 @@ def _assemble_delegate_execution_result(execution, *, result, classification, es
     rejection = validate_delegate_execution_result(
         execution, classification=classification, estimate=estimate)
     if rejection:
-        return {**result, "status": "error", "execution": execution, **rejection}
+        return {**result, "status": "error", "execution": execution, "changed_files": changed_files, **rejection}
     degraded_signal_lines, degraded_tool_payloads = _delegate_job_contract.extract_delegate_degraded_tool_lines(
-        execution["text"])
+        execution.get("text") or "")
     actual_in = int(execution.get("in_tok") or estimate["input_tokens"])
     actual_out = int(execution.get("out_tok") or estimate["output_tokens"])
     spec = lane_registry.lane_spec(estimate["plan"])
@@ -580,7 +592,7 @@ def _assemble_delegate_execution_result(execution, *, result, classification, es
     from spendguard.store.spend_search.ledger_read_accessors import resolve_ledger_evidence_persistence_scope as ledger_evidence_persistence_scope
     with ledger_evidence_persistence_scope():
         ratio = _measured_claude_overage_ratio()
-        avoided = actual_value * ratio if ratio is not None else None
+        avoided = actual_value * ratio if ratio is not None and actual_value is not None else None
         guard.record_decision(intent=intent, requested_model="claude-overage", chosen_model=served_model,
                               counterfactual_usd=avoided or 0, actual_usd=actual_api,
                               saved_usd=max(0, (avoided or 0) - actual_api),
@@ -912,17 +924,20 @@ def delegate_cli(argv=None):
     if result["status"] == "estimate" and estimate and not estimate.get("error"):
         saved = (f"~${estimate['saved_overage_usd']:.4f}" if estimate.get("saved_overage_usd") is not None
                  else "unavailable (no measured ledger rate)")
+        value = f"${estimate['est_value_usd']:.4f}" if estimate.get("est_value_usd") is not None else "not known"
+        basis = f" ({estimate['price_basis']})" if estimate.get("price_basis") else ""
         print(f"route: {estimate['plan']} ({estimate['model']})  ::  real API $0.0000  ::  "
-              f"est-value ${estimate['est_value_usd']:.4f} on plan  ::  saved {saved} vs Claude overage", file=diagnostic_stream)
+              f"est-value {value} on plan{basis}  ::  saved {saved} vs Claude overage", file=diagnostic_stream)
     if result["status"] == "executed":
         print(result["execution"]["text"])
         receipt = result["receipt"]
         saved = (f"~${receipt['saved_overage_usd']:.4f}" if receipt["saved_overage_usd"] is not None
                  else "unavailable")
         real_total = receipt["real_api_usd"] + receipt["subscription_usd"]
+        value = f"${receipt['est_value_usd']:.4f}" if receipt.get("est_value_usd") is not None else "not known"
         print(f"Real ${real_total:.4f} = ${receipt['real_api_usd']:.4f} codex API/overage + "
               f"${receipt['subscription_usd']:.4f} Subscription ({receipt['plan']})  ::  "
-              f"Est sub value ${receipt['est_value_usd']:.4f}  ::  Saved vs Anthropic-overage {saved}", file=diagnostic_stream)
+              f"Est sub value {value}  ::  Saved vs Anthropic-overage {saved}", file=diagnostic_stream)
     elif result["status"] in ("refused", "error"):
         execution = result.get("execution")
         execution_error = execution.get("error") if isinstance(execution, dict) else None

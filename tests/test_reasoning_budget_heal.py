@@ -36,6 +36,7 @@ fails = []
 
 
 NEED = 20000          # the model needs this many completion tokens (reasoning + answer) before a visible word appears
+HEAL_REASONING_CURRENT_MODEL = "openai:gpt-5.5"
 _budgets = []         # every max_tokens the raw leg was actually called with (proves the ceiling is sent)
 
 
@@ -63,7 +64,7 @@ models.reasons_by_default = lambda m: _REASONS["on"]
 
 def _run(**kw):
     _budgets.clear()
-    return adapters.call("openai:gpt-5-nano", "describe this", **kw)
+    return adapters.call(HEAL_REASONING_CURRENT_MODEL, "describe this", **kw)
 
 
 # ── CEILING BUDGET: a reasoning model + a small caller cap → cap IGNORED, ceiling sent, answers on the first call ──
@@ -85,7 +86,7 @@ record_script_check(fails, "...in ONE attempt — there is nothing larger to gro
 # ── LEARNING: a successful call's out_tok becomes the recommend (the ESTIMATE input — a different concern from the budget) ──
 _CEIL["v"] = 128000
 _run(sig="describe-learn")                                  # succeeds first call, out_tok=NEED
-_sig_key = bulkgate.sig("openai:gpt-5-nano", template_id="describe-learn")
+_sig_key = bulkgate.sig(HEAL_REASONING_CURRENT_MODEL, template_id="describe-learn")
 _rec = int((bulkgate.maxtokens(_sig_key) or {}).get("recommend") or 0)
 record_script_check(fails, "the learned recommend reflects the real out_tok (for the estimate, not the budget)", _rec >= NEED)
 

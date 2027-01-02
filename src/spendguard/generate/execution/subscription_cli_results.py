@@ -81,7 +81,7 @@ def lane_timeout_failure_result(error, message):
     return {"error": message, "timed_out": True, **evidence}
 
 
-def antigravity_completed_response(completed, started_at, decode_result, decode_usage, error_result):
+def antigravity_completed_response(completed, started_at, decode_result, decode_usage, error_result, *, agentic=False):
     """Decode the completed CLI transport without changing its provider error/usage contract."""
     evidence = {"stderr": completed.stderr, "stdout": completed.stdout, "exit_status": completed.returncode}
     if completed.returncode != 0:
@@ -93,11 +93,12 @@ def antigravity_completed_response(completed, started_at, decode_result, decode_
     if obj.get("status") != ANTIGRAVITY_COMPLETED_STATUS:
         return {**error_result(obj.get("error") or f"agy status={obj.get('status')!r}"), **evidence}
     text = (obj.get("response") or "").strip()
-    if not text:
+    if not text and not agentic:
         return {"error": "agy produced no response text", **evidence}
     in_tok, out_tok = decode_usage(obj)
     return {"text": text, "in_tok": in_tok, "out_tok": out_tok, "in_tok_basis": vendor_input_token_basis(in_tok),
-            "latency": time.monotonic() - started_at, "error": None}
+            "latency": time.monotonic() - started_at, "error": None,
+            **(evidence if agentic else {})}
 
 
 def kimi_warm_prompt_result(full, model, reasoning, timeout, durable_dispatch_id, run_warm, append_evidence,
@@ -213,13 +214,16 @@ def codex_warm_turn_completion(turn_status):
 
 
 def antigravity_agentic_turn(document):
-    """Read agy's JSON result as (status, detail); actions it refused to run are listed in ``denied_actions``."""
-    if document.get("denied_actions"):
-        return (AgentTurn.PERMISSION_DENIED,
-                f"agy refused to run agent actions: {json.dumps(document['denied_actions'], ensure_ascii=False)}")
+    """Read the vendor's terminal status, preserving denied actions as detail.
+
+    A denied tool can precede a successful turn; it does not override SUCCESS.
+    The job validator separately requires closing text or worktree changes.
+    """
+    detail = (f"agy denied agent actions: {json.dumps(document['denied_actions'], ensure_ascii=False)}"
+              if document.get("denied_actions") else None)
     if document.get("status") == ANTIGRAVITY_COMPLETED_STATUS:
-        return AgentTurn.COMPLETED, None
-    return AgentTurn.NOT_REPORTED, None
+        return AgentTurn.COMPLETED, detail
+    return (AgentTurn.PERMISSION_DENIED if detail else AgentTurn.NOT_REPORTED), detail
 
 
 def kimi_agentic_turn(stdout):
@@ -239,19 +243,18 @@ def kimi_agentic_turn(stdout):
 
 
 def _zcode_agentic_turn_completion(turn_events, stderr):
+    """Keep tool denials as evidence without overturning the main turn's completion."""
     denials = [event["payload"].get("reason") for event in turn_events
                if event.get("type") == ZCODE_PERMISSION_RESOLVED_TYPE
                and event["payload"].get("decision") == ZCODE_PERMISSION_DENIED_DECISION]
-    if denials:
-        reasons = "; ".join(sorted({str(reason) for reason in denials}))
-        return (AgentTurn.PERMISSION_DENIED,
-                f"zcode denied {len(denials)} agent tool calls: {reasons}")
+    detail = (f"zcode denied {len(denials)} agent tool calls: " + "; ".join(sorted({str(reason) for reason in denials}))
+              if denials else None)
     outcomes = [event["payload"].get("resultType") for event in turn_events
                 if event.get("type") == ZCODE_TURN_COMPLETED_TYPE]
     if not outcomes or outcomes[-1] is None:
-        return AgentTurn.NOT_REPORTED, stderr or None
+        return (AgentTurn.PERMISSION_DENIED if denials else AgentTurn.NOT_REPORTED), detail or stderr or None
     if outcomes[-1] == ZCODE_COMPLETED_RESULT_TYPE:
-        return AgentTurn.COMPLETED, None
+        return AgentTurn.COMPLETED, detail
     return (AgentTurn.CANCELLED,
             f"zcode ended the turn without completing it: resultType={outcomes[-1]!r}, stderr={stderr!r}")
 

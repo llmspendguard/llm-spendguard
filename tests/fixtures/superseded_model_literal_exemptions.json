@@ -25,6 +25,21 @@
       "file": "src/spendguard/generate/spend_capture/resources.py",
       "literal": "gpt-5",
       "reason": "_FAMILY_CANONICAL keyword (resources.py:549-556): the loose family name a TRANSCRIPT uses, matched as a substring of historical text — data about how past usage was named, not a model selection; the canonical id it maps TO (gpt-5.5) is current."
+    },
+    {
+      "file": "src/spendguard/analyze/treasury/lane_economics.py",
+      "literal": "deepseek-v4-flash",
+      "reason": "The sunk-pool comparison prices an existing identity alias to deepseek-flash; it does not dispatch a vendor request. Preserve the comparison inputs and prices, outside the approved successor scope."
+    },
+    {
+      "file": "src/spendguard/generate/execution/execution_accessors.py",
+      "literal": "o1",
+      "reason": "Provider compatibility prefixes recognize requests and historical model names; they do not select a default or dispatch a model. Retired requests resolve through the approved catalog."
+    },
+    {
+      "file": "src/spendguard/generate/execution/execution_accessors.py",
+      "literal": "o3",
+      "reason": "Provider compatibility prefixes recognize requests and historical model names; they do not select a default or dispatch a model. Retired requests resolve through the approved catalog."
     }
   ]
 }

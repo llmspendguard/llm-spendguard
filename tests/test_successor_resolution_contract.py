@@ -18,17 +18,18 @@ VENDOR = "openai"
 
 def test_forced_catalog_successor_discloses_rate_and_warns_once():
     with patch.object(vendor_call, "served_check", return_value="served"), \
-         patch.object(reference_data_accessors, "resolve_live_model_ids", return_value=[REQUESTED, SUCCESSOR]):
+         patch.object(reference_data_accessors, "resolve_live_model_ids", return_value=[REQUESTED, SUCCESSOR]), \
+         patch.object(vendor_call, "_warned_successor_pairs", set()), \
+         warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
         model, notice = vendor_call.resolve_unserved_model(VENDOR, REQUESTED, reason="model_not_found")
+        vendor_call.warn_successor_substitution(notice)
+        vendor_call.warn_successor_substitution(notice)
     assert model == SUCCESSOR
     assert notice["requested_model"] == REQUESTED and notice["model_used"] == SUCCESSOR
     assert notice["reason"] == "model_not_found" and notice["basis"]
     assert notice["price_delta_per_mtok"] is not None
-    with warnings.catch_warnings(record=True) as caught:
-        warnings.simplefilter("always")
-        vendor_call.warn_successor_substitution(notice)
-        vendor_call.warn_successor_substitution(notice)
-    assert len(caught) == 1
+    assert len([warning for warning in caught if warning.category is UserWarning]) == 1
 
 
 def test_promoted_successor_warning_reaches_caller_without_aborting():

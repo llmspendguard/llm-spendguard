@@ -21,7 +21,7 @@ CAP_INTENT = "retired-successor-admission-cap"
 CAP_INPUT_TOKENS = 0
 
 
-def test_retired_successor_explicit_pin_refuses_with_explanation():
+def test_retired_successor_explicit_pin_uses_approved_replacement():
     lane = RetiredSuccessorLaneFixture()
     with patch.object(socket.socket, "connect", side_effect=AssertionError("network disabled")), \
          patch.object(vendor_call, "served_check", return_value="served"), \
@@ -31,16 +31,13 @@ def test_retired_successor_explicit_pin_refuses_with_explanation():
          patch.object(adapters, "_lane_for", return_value=("codex", lane)), \
          patch.object(adapters, "_lane_too_big", return_value=False), \
          patch.object(adapters, "_lane_model_cooling", return_value=False):
-        try:
-            result = adapters.call(f"{PROVIDER}:{REQUESTED}", PROMPT, max_tokens=OUTPUT_TOKENS,
-                                   intent="retired-successor-pin", retries=0, no_metered_fallback=True,
-                                   no_substitution=True, base_fallback=False)
-        except gate.SpendGateRefused as failure:
-            explanation = str(failure)
-        else:
-            explanation = result.get("error") or ""
-    assert all(model != SUCCESSOR for model, _ in lane.sent), lane.sent
-    assert REQUESTED in explanation and "unserved" in explanation.lower(), explanation
+        result = adapters.call(f"{PROVIDER}:{REQUESTED}", PROMPT, max_tokens=OUTPUT_TOKENS,
+                               intent="retired-successor-pin", retries=0, no_metered_fallback=True,
+                               no_substitution=True, base_fallback=False)
+    assert result.get("error") is None, result
+    assert [model for model, _ in lane.sent] == [SUCCESSOR], lane.sent
+    notice = result["substitution_notice"]
+    assert notice["requested_model"] == REQUESTED and notice["model_used"] == SUCCESSOR, result
 
 
 def test_retired_successor_intent_cap_refuses_before_provider():
@@ -54,7 +51,8 @@ def test_retired_successor_intent_cap_refuses_before_provider():
          patch.object(openai, "OpenAI", return_value=client), \
          patch.object(config, "api_key", return_value=uuid.uuid4().hex), \
          patch.object(vendor_call, "served_check", return_value="served"), \
-         patch.object(vendor_call, "known_unserved_reason", return_value="retired"), \
+         patch.object(vendor_call, "known_unserved_reason", side_effect=lambda provider, model, *args, **kwargs:
+                      "retired" if model == REQUESTED else None), \
          patch.object(vendor_call, "resolve_unserved_model", wraps=vendor_call.resolve_unserved_model) as resolve, \
          patch.object(reference_data_accessors, "resolve_live_model_ids", return_value=[SUCCESSOR]), \
          patch.object(adapters, "_executor", return_value="api"), \
@@ -72,5 +70,5 @@ def test_retired_successor_intent_cap_refuses_before_provider():
 
 if __name__ == "__main__":
     gate.install(register_interpreter=False)
-    test_retired_successor_explicit_pin_refuses_with_explanation()
+    test_retired_successor_explicit_pin_uses_approved_replacement()
     test_retired_successor_intent_cap_refuses_before_provider()

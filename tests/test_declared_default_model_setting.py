@@ -37,7 +37,7 @@ def _spec(section, key):
 def _cheapest_priced_routable_chat():
     """Mirror of the fallback scan (the existing behaviour for an unusable declared model), derived independently."""
     rows = []
-    for record_id, record in model_catalog.all_records().items():
+    for record_id, record in model_catalog.all_records(offered_only=True).items():
         capabilities = record.get("capabilities") or {}
         model_id = record.get("metered_id") or record_id
         price_in = (record.get("price") or {}).get("in_")
@@ -46,9 +46,9 @@ def _cheapest_priced_routable_chat():
                 adapters.provider_for(model_id)
             except ValueError:
                 continue
-            rows.append((price_in, model_id))
-    rows.sort(key=lambda row: (row[0], str(row[1])))
-    return rows[0][1]
+            rows.append(((record.get("availability") or {}).get("state", "current") != "current", price_in, model_id))
+    rows.sort()
+    return rows[0][2]
 
 
 def test_chat_default_model_is_declared():
@@ -145,20 +145,21 @@ def test_embed_default_reads_declared_setting():
         del os.environ["SPENDGUARD_EMBED_MODEL"]
 
 
-def test_advisor_reasoning_default_is_recorded_opus_successor():
+def test_advisor_reasoning_default_remains_offered():
     spec = _spec("advisor", "model")
     ck("advisor.model stays declared", spec is not None)
     if spec is None:
         return
     records = model_catalog.all_records()
-    successor = ((records.get("claude-opus-4-1") or {}).get("successor") or {}).get("id")
-    ck("its schema default is the successor the catalog records for its retired opus record",
-       successor is not None and spec.get("default") == successor, f"{spec.get('default')} vs successor {successor}")
+    reasoning_default = getattr(config, "ADVISOR_REASONING_DEFAULT_MODEL", None)
+    ck("its schema default retains the approved reasoning default while it is offered",
+       reasoning_default in records and not model_catalog.catalog_model_stopped(records[reasoning_default]),
+       str(reasoning_default))
     ck("the schema default comes from a named constant, not a literal",
        spec.get("default") == getattr(config, "ADVISOR_REASONING_DEFAULT_MODEL", None))
     os.environ.pop("SPENDGUARD_ADVISOR_MODEL", None)
     ck("advisor_model() default tracks the same named constant",
-       config_store.advisor_model() == successor, config_store.advisor_model())
+       config_store.advisor_model() == reasoning_default, config_store.advisor_model())
     os.environ["SPENDGUARD_ADVISOR_MODEL"] = "claude-haiku-4-5"
     try:
         ck("SPENDGUARD_ADVISOR_MODEL still wins", config_store.advisor_model() == "claude-haiku-4-5",
@@ -181,7 +182,7 @@ def test_recall_model_is_declared_and_current():
     ck("the recall default is the catalog's recorded successor to the retired nano default",
        spec.get("default") == successor, f"{spec.get('default')} vs successor {successor}")
     ck("the recall default is not a catalog-superseded model",
-       not ((records.get(spec.get("default")) or {}).get("successor") or {}).get("id"))
+       not model_catalog.catalog_model_stopped(records.get(spec.get("default")) or {}))
     os.environ.pop("SPENDGUARD_RECALL_MODEL", None)
     ck("recall_model() default tracks the same named constant",
        config_store.recall_model() == config.RECALL_DEFAULT_MODEL, config_store.recall_model())
@@ -205,7 +206,7 @@ def test_adjudicator_model_is_declared():
     records = model_catalog.all_records()
     ck("the adjudicator default is not a catalog-superseded model",
        spec.get("default") in records
-       and not ((records.get(spec.get("default")) or {}).get("successor") or {}).get("id"),
+       and not model_catalog.catalog_model_stopped(records.get(spec.get("default")) or {}),
        str(spec.get("default")))
     os.environ.pop("SPENDGUARD_ADVISOR_ADJUDICATOR_MODEL", None)
     ck("advisor_adjudicator_model() default tracks the same named constant",
@@ -251,7 +252,7 @@ if __name__ == "__main__":
     test_unusable_declared_model_falls_back_with_reason()
     test_config_file_declared_override_wins()
     test_embed_default_reads_declared_setting()
-    test_advisor_reasoning_default_is_recorded_opus_successor()
+    test_advisor_reasoning_default_remains_offered()
     test_recall_model_is_declared_and_current()
     test_adjudicator_model_is_declared()
     test_opus_tier_defaults_name_one_model()

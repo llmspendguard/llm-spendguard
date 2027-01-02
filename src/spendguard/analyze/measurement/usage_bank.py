@@ -148,7 +148,7 @@ def representative_usage_bank_samples(samples):
 def _cheapest_catalog_model(provider, path):
     eligible_modes = {"embedding"} if path == PATH_EMBED else {"agent", "chat", "live", "responses", "vision"}
     candidates = []
-    for model, record in model_catalog.all_records().items():
+    for model, record in model_catalog.all_records(offered_only=True).items():
         if record.get("provider") != provider:
             continue
         mode = ((record.get("capabilities") or {}).get("mode"))
@@ -160,8 +160,8 @@ def _cheapest_catalog_model(provider, path):
             continue
         price_key = "batch_out" if path == PATH_BATCH else "out"
         if rate.get(price_key) is not None:
-            candidates.append((rate[price_key], model))
-    return min(candidates)[1] if candidates else None
+            candidates.append(((record.get("availability") or {}).get("state") != "current", rate[price_key], model))
+    return min(candidates)[2] if candidates else None
 
 
 def estimate_usage_bank(samples, stability_runs=DEFAULT_STABILITY_RUNS):

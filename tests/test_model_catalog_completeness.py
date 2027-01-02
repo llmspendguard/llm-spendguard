@@ -48,6 +48,10 @@ def catalog_audit_path_applies(record, path, contract):
     """Apply only explicitly declared structural and billing exemptions."""
     components = path.split(".")
     root = components[0]
+    # Lifecycle-only rows intentionally carry no inference configuration or fabricated price/limit facts.
+    if (record.get("availability") or {}).get("answer_only") and root not in (
+            "id", "provider", "as_of", "availability", "successor") and path != "capabilities.mode":
+        return False
     if record.get("billing_exempt_reason") and root in CATALOG_AUDIT_EXEMPT_FIELDS:
         return False
     capabilities = record.get("capabilities")
@@ -96,7 +100,7 @@ def catalog_audit_cell_census(records, contract):
 
 def inspect_catalog_audit_cells(records, contract):
     """Report missing requirements separately from malformed present cells; never infer semantics."""
-    gaps, malformed = [], []
+    gaps, malformed = [], model_catalog.validate_catalog_answers(records)
     for model_id, record in sorted(records.items()):
         if not isinstance(record, dict):
             malformed.append(f"{model_id}: record is not an object")
@@ -170,13 +174,19 @@ class ModelCatalogCompletenessProof(unittest.TestCase):
     def test_chat_batch_prices_are_complete_or_reviewed_exempt(self):
         _, authored, runtime = read_catalog_audit_inputs()
         for label, records in (("authored", authored), ("runtime", runtime)):
+            self.assertEqual(model_catalog.validate_catalog_answers(records), [], label)
             gaps = []
             for model_id, record in records.items():
                 if record.get("provider") not in ("anthropic", "openai"):
                     continue
                 if record.get("capabilities", {}).get("mode") not in ("chat", "text"):
                     continue
-                if record.get("retired_alias_of"):
+                if (record.get("retired_alias_of") or model_catalog.catalog_model_stopped(record)
+                        or (record.get("availability") or {}).get("answer_only")
+                        or (record.get("price_error") and not record.get("price"))):
+                    self.assertTrue((record.get("availability") or {}).get("source"), model_id)
+                    self.assertTrue((record.get("availability") or {}).get("checked")
+                                    or (record.get("availability") or {}).get("reason"), model_id)
                     continue
                 exemption = CATALOG_BATCH_API_EXEMPTIONS.get(model_id)
                 record_exemption = record.get("capabilities", {}).get("batch_api_exempt_reason")

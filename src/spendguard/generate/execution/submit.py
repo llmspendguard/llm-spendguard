@@ -439,6 +439,9 @@ def _preflight_first_request(provider, first_request, endpoint, *, deadline_at=N
     except BatchAdmissionDeadlineRefused:
         raise
     except Exception as e:
+        from .vendor_call import is_model_not_found_result
+        if is_model_not_found_result(e):
+            return {"ok": False, "error": str(e), "provider_error": getattr(e, "body", None) or str(e), "hint": ""}
         if deadline_at is not None:
             _batch_admission_logger.exception("Batch admission preflight failed")
             raise BatchAdmissionDeadlineRefused(
@@ -448,7 +451,7 @@ def _preflight_first_request(provider, first_request, endpoint, *, deadline_at=N
             hint = _preflight_unknown_model_hint(e, provider, raw)
         except Exception:
             pass
-        return {"ok": False, "error": str(e)[:300], "hint": hint}
+        return {"ok": False, "error": str(e), "hint": hint, "provider_error": getattr(e, "body", None)}
 
 
 class BatchIdWithSubstitutions(str):
@@ -463,35 +466,36 @@ class BatchIdWithSubstitutions(str):
         return result
 
 
-def resolve_batch_successor(model):
+def resolve_batch_successor(model, *, rejected=None):
     """Apply the realtime successor contract to a model on the batch lane."""
     from . import vendor_call
-    from spendguard.store.reference_data import resolve_lane_unserved_ids
-    reason = vendor_call.known_unserved_reason("openai", model)
-    if not reason and model.split(":", 1)[-1] in (resolve_lane_unserved_ids(
-            vendor_call.BATCH_UNSERVED_LANE) or ()):
-        reason = "model_not_found"
-    if not reason:
-        return model, None
-    successor, notice = vendor_call.resolve_unserved_model("openai", model, reason=reason)
-    if not notice:
-        raise RuntimeError(f"Cannot submit unavailable model {model!r}: no supported successor was resolved")
-    vendor_call.warn_successor_substitution(notice)
+    decision = {}
+    successor = vendor_call.resolve_request_successor(
+        "openai", model, decision, lane=vendor_call.BATCH_UNSERVED_LANE, rejected=rejected)
+    notice = decision.get("substitution_notice")
+    if decision.get("error"):
+        error = RuntimeError(decision["error"])
+        error.substitution_notices = [notice] if notice else []
+        raise error
     return successor, notice
 
 
 def guarded_submit(jsonl_path, model, cap_dollars, batch=True, avg_out_tokens=None,
                    expected_cost=None, submit=True, request_cap=25000,
                    overrun_tolerance=DEFAULT_OVERRUN_TOLERANCE, endpoint="/v1/chat/completions", intent=None,
-                   metadata=None, preflight=True, force=False, *, deadline_at: float | None = None):
+                   metadata=None, preflight=True, force=False, *, deadline_at: float | None = None,
+                   _rejected_request=None):
     """Resolve every prebuilt request before estimating, gating, and submitting it."""
     import tempfile
     from spendguard.store.call_corpus import call_corpus_accessors
 
+    jsonl_path = os.fspath(jsonl_path)
     resolutions = {}
     def batch_resolution(requested):
         if requested not in resolutions:
-            resolutions[requested] = resolve_batch_successor(requested)
+            rejection = (_rejected_request[1] if _rejected_request and _rejected_request[0] == requested else None)
+            resolutions[requested] = (resolve_batch_successor(requested, rejected=rejection) if rejection else
+                                      resolve_batch_successor(requested))
         return resolutions[requested]
 
     with tempfile.TemporaryDirectory(prefix=CHAT_BATCH_REQUEST_DIRECTORY_PREFIX) as directory:
@@ -527,6 +531,17 @@ def guarded_submit(jsonl_path, model, cap_dollars, batch=True, avg_out_tokens=No
                 intent=intent, metadata=metadata, preflight=preflight, force=force, deadline_at=deadline_at,
                 audit_jsonl_path=jsonl_path, substitution_notices=notices)
             return BatchIdWithSubstitutions(result, notices) if result is not None and notices else result
+        except Exception as error:
+            from .vendor_call import is_model_not_found_result
+            if (_rejected_request is None and not notices and is_model_not_found_result(
+                    getattr(error, "preflight_result", None))):
+                return guarded_submit(jsonl_path, model, cap_dollars, batch=batch, avg_out_tokens=avg_out_tokens,
+                    expected_cost=expected_cost, submit=submit, request_cap=request_cap,
+                    overrun_tolerance=overrun_tolerance, endpoint=endpoint, intent=intent, metadata=metadata,
+                    preflight=preflight, force=force, deadline_at=deadline_at,
+                    _rejected_request=(error.rejected_model, error.preflight_result))
+            error.substitution_notices = notices
+            raise
         finally:
             call_corpus_accessors._local.ctx = previous
 
@@ -639,10 +654,13 @@ def _submit_resolved_batch_jsonl(jsonl_path, model, cap_dollars, batch=True, avg
             _pf = _preflight_first_request("openai", _first, endpoint, **(
                 {"deadline_at": deadline_at} if deadline_at is not None else {}))
             if not _pf["ok"]:
-                raise RuntimeError(
+                error = RuntimeError(
                     f"PRE-FLIGHT FAILED — NOT submitting {est['requests']:,} requests and NOT booking the estimate. "
                     f"First request rejected by {endpoint}: {_pf['error']}{_pf.get('hint', '')}  "
                     f"(set preflight=False to bypass deliberately).")
+                error.preflight_result = _pf
+                error.rejected_model = (_first.get("body") or {}).get("model") or model
+                raise error
 
     # passed the gate — submit via OpenAI, with the intent on the recording context so the gate's provisional batch
     # row (recorded synchronously inside the gated files.create) attributes to it, not '(none)'. Save + restore the

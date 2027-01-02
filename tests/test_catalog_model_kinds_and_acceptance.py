@@ -36,7 +36,8 @@ def test_catalog_kind_facts_cover_vendor_models():
     assert {record["capabilities"]["mode"] for record in voyage.values()} == EMBEDDING_PROVIDER_KINDS
     assert {model for provider, model in model_catalog.embedding_models(EMBEDDING_PROVIDER)} == {
         record.get("metered_id") or model for model, record in voyage.items()
-        if record["capabilities"]["mode"] == "embedding"}
+        if record["capabilities"]["mode"] == "embedding" and not model_catalog.catalog_model_stopped(record)
+        and not (record.get("availability") or {}).get("answer_only")}
     assert records[ROBOTICS_STANDARD_MODEL]["capabilities"]["mode"] == "chat"
     assert records[ROBOTICS_STREAMING_MODEL]["capabilities"]["mode"] == "live"
 
@@ -48,7 +49,9 @@ def test_release_estimate_excludes_non_prompt_vendor():
     assert rows and all(row["route"] != EMBEDDING_PROVIDER for row in rows)
     promises = {promise.id: promise for promise in distribution.load_acceptance_promises()}
     estimate = distribution.estimate_release_acceptance(rows, promises)
-    assert estimate["max_metered_usd"] is not None
+    unknown_bounds = [row for row in estimate["rows"] if row["max_metered_usd"] is None]
+    assert (estimate["max_metered_usd"] is None) == bool(unknown_bounds)
+    assert all("unpriced" in row["note"] or "unavailable" in row["note"] for row in unknown_bounds), unknown_bounds
     assert not any(EMBEDDING_PROVIDER in row["id"] for row in estimate["rows"])
 
 

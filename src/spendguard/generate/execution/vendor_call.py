@@ -424,13 +424,14 @@ def call(vendor, model, prompt, *, deadline_s, purpose="", system=None, max_toke
                          reasoning=reasoning, metered_only=_shed_metered, no_metered_fallback=no_metered_fallback)
             billed += float(r.get("cost") or 0.0)
             kind, stop = _classify(r)
-            last = Result(kind, vendor, model, text=r.get("text"), stop_reason=stop,
+            last = Result(kind, vendor, r.get("model") or model, text=r.get("text"), stop_reason=stop,
                           in_tok=r.get("in_tok"), out_tok=r.get("out_tok"),
                           cost=(billed if billed else r.get("cost")),
                           latency=time.monotonic() - started, error=r.get("error"), prompt_sha=sha, purpose=purpose,
                           http_status=r.get("status_code"), provider_error=r.get("provider_error"),
                           attempts=attempt,
                           in_tok_basis=r.get("in_tok_basis"), prompt_consumption=r.get("prompt_consumption"),
+                          substitution_notice=r.get("substitution_notice"), setting_warnings=r.get("setting_warnings"),
                           # The adapter saw only what was LEFT of the deadline; the caller asked for deadline_s.
                           requested_deadline_s=deadline_s,
                           applied_deadline_s=r.get("applied_deadline_s"),
@@ -588,6 +589,7 @@ def _apply_schema(res, schema):
     bad = Result(SCHEMA_VIOLATION, res.vendor, res.model, stop_reason=res.stop_reason, in_tok=res.in_tok,
                  out_tok=res.out_tok, cost=res.cost, latency=res.latency, error=why,
                  prompt_sha=res.prompt_sha, purpose=res.purpose, payload=res._text,
+                 substitution_notice=res.substitution_notice, setting_warnings=res.setting_warnings,
                  **res.deadline_fields)
     return bad
 
@@ -784,22 +786,27 @@ BATCH_UNSERVED_LANE = "openai-batch"
 
 def known_unserved_reason(vendor, requested, target_lane=None, reasoning=None):
     """Return the catalog or lane fact that makes this request unservable, if known."""
-    from spendguard.store.reference_data import model_record, reference_data_accessors, resolve_lane_unserved_ids
+    from spendguard.store.reference_data import model_record, reference_data_accessors
 
     bare = requested.removeprefix(f"{vendor}:")
-    record = model_record(bare) or {}
+    from ... import models
+    rejected = models.facts(bare).get(f"model_not_found:{target_lane or vendor}")
+    if rejected and rejected[0]:
+        return "model_not_found"
+    record = model_record(bare, route=target_lane) or {}
     import datetime
     capabilities = record.get("capabilities") or {}
-    if (record.get("retired_alias_of") or record.get("retired") or
+    if reference_data_accessors.resolve_catalog_model_stopped(record) or (not record.get("availability") and (
+            record.get("retired_alias_of") or record.get("retired") or
             (capabilities.get("shutdown_date") and
              capabilities["shutdown_date"] <= datetime.datetime.now(datetime.timezone.utc).date().isoformat()) or
-            capabilities.get("served_successor_id")):
+            capabilities.get("served_successor_id"))):
         return "retired"
-    if target_lane and bare in (resolve_lane_unserved_ids(target_lane) or ()):
+    if target_lane and bare in (reference_data_accessors.resolve_lane_unserved_ids(target_lane) or ()):
         return "not_served_on_lane"
     if target_lane:
         listing = reference_data_accessors.resolve_lane_listing_model_ids(target_lane)
-        if listing:
+        if listing is not None and (listing or record.get("availability")):
             listed_id = (resolve__compose_gemini_reasoning(bare, reasoning, listing=None)
                          if vendor == "gemini" and target_lane == "gemini" else bare)
             if listed_id not in listing:
@@ -811,6 +818,8 @@ def known_unserved_reason(vendor, requested, target_lane=None, reasoning=None):
 
 def is_model_not_found_result(result):
     """Recognize documented structured provider codes, without interpreting error prose."""
+    if isinstance(result, BaseException):
+        result = {"provider_error": getattr(result, "body", None) or str(result)}
     if not isinstance(result, dict):
         return False
     codes = {"model_not_found", "unsupported_model", "model_not_supported", "unsupported-model"}
@@ -827,16 +836,31 @@ def is_model_not_found_result(result):
 
 
 def resolve_unserved_model(vendor, requested, *, reason, target_lane=None, reasoning=None):
-    """Resolve a known unavailable model and describe the catalog rate difference."""
+    """Select and describe a successor for the common request decision.
+
+    This existing selection seam also serves batch collection recovery. It owns the
+    chain traversal and disclosure; request admission and typed rejection live in
+    resolve_request_successor, so a collected row cannot accidentally resend itself.
+    """
     from ... import pricing
     from spendguard.store.reference_data import model_record, reference_data_accessors
-
-    requested = requested.split(":", 1)[-1]
+    record = model_record(requested, route=target_lane) or {}
+    declared_kind = (record.get("availability") or {}).get("kind")
+    mode = (record.get("capabilities") or {}).get("mode")
+    reason = reason or known_unserved_reason(vendor, requested, target_lane=target_lane, reasoning=reasoning)
+    if not reason:
+        return requested, None
     used, decision = served_substitute(vendor, requested, target_lane=target_lane, force=True,
                                        reasoning=reasoning)
     if used == requested:
-        return requested, None
-    successor = (model_record(requested) or {}).get("successor") or {}
+        if not record.get("availability") and target_lane is None:
+            # Legacy identity links still resolve at the existing canonical-send boundary.
+            return requested, None
+        approved = (record.get("successor") or {}).get("id")
+        return requested, {"requested_model": requested, "model_used": approved or requested,
+            "reason": reason, "basis": decision or "approved replacement unavailable on this route",
+            "price_per_mtok": None, "price_delta_per_mtok": {"input": None, "output": None}}
+    successor = (model_record(requested, route=target_lane) or {}).get("successor") or {}
     downgraded = False
     if vendor == "gemini" and target_lane == "gemini":
         requested_tier = reasoning if reasoning in _GEMINI_REASONING_TIERS else _split_gemini_reasoning(requested)[1]
@@ -850,9 +874,11 @@ def resolve_unserved_model(vendor, requested, *, reason, target_lane=None, reaso
     successor_id = successor.get("id")
     if successor_id == used or (successor_id and vendor == "gemini" and target_lane == "gemini" and
                                 _split_gemini_reasoning(used)[0] == successor_id):
-        basis = f"catalog:{requested}:successor:{successor.get('decided', 'undated')}"
+        basis = f"catalog:{requested}:successor:{successor.get('decided', 'undated')}; {successor.get('basis', '')}"
         if downgraded:
             basis += f"; {decision}"
+    elif successor_id:
+        basis = f"catalog:{requested}:successor:{successor.get('decided', 'undated')}; {successor.get('basis', '')}; {decision}"
     else:
         basis = f"substitute decision: {decision or 'served candidate'}"
     def rate(model):
@@ -865,8 +891,64 @@ def resolve_unserved_model(vendor, requested, *, reason, target_lane=None, reaso
     delta = {label: (new_rate.get(key) - old_rate.get(key)
                      if old_rate.get(key) is not None and new_rate.get(key) is not None else None)
              for label, key in (("input", "in_"), ("output", "out"))}
-    return used, {"requested_model": requested, "model_used": used, "reason": reason,
-                  "basis": basis, "price_delta_per_mtok": delta}
+    notice = {"requested_model": requested, "model_used": used, "reason": reason,
+              "basis": basis, "price_per_mtok": new_rate or None, "price_delta_per_mtok": delta}
+    if declared_kind == "embedding" or mode == "embedding":
+        notice["warning"] = "Stored vectors must be made again with the new model; vector spaces cannot be mixed."
+    warn_successor_substitution(notice)
+    return used, notice
+
+
+def resolve_request_successor(provider, requested, result, *, lane=None, reasoning=None, rejected=None,
+                              unavailable=None, kind=None, validate_kind_only=False, require_offered=False):
+    """Decide the wire model and caller disclosure before construction, or once after a typed rejection.
+
+    Catalog answers precede discretionary resolution. Pins constrain vendor and offering, never preserve a
+    stopped name. A result already carrying a substitution cannot trigger another vendor retry.
+    """
+    from spendguard.store.reference_data import model_record, reference_data_accessors
+
+    vendor = provider
+    requested = requested.removeprefix(f"{vendor}:")
+    record = model_record(requested, route=lane) or {}
+    declared_kind = (record.get("availability") or {}).get("kind")
+    mode = (record.get("capabilities") or {}).get("mode")
+    if kind == "chat" and (declared_kind not in (None, "text") or mode in (
+            "embedding", "rerank", "moderation", "audio", "speech", "image", "video", "live", "other")):
+        result["error"] = f"{requested} is a {declared_kind or mode} model and cannot answer a chat prompt"
+        return requested
+    if validate_kind_only:
+        return requested
+    typed_rejection = is_model_not_found_result(rejected)
+    if typed_rejection:
+        from ... import models
+        if record.get("availability"):
+            fact_route = vendor if lane == BATCH_UNSERVED_LANE else lane or vendor
+            models.add_fact(requested, f"model_not_found:{fact_route}", True,
+                            source="provider:model_not_found", verified=True)
+        if result.get("substitution_notice"):
+            result["error"] = f"{requested}: model_not_found; replacement already attempted"
+            return requested
+        unavailable = "model_not_found"
+    if lane == BATCH_UNSERVED_LANE and requested in (reference_data_accessors.resolve_lane_unserved_ids(lane) or ()):
+        unavailable = unavailable or "model_not_found"
+    reason = unavailable or (known_unserved_reason(vendor, requested) if lane == BATCH_UNSERVED_LANE else
+                             known_unserved_reason(vendor, requested, target_lane=lane, reasoning=reasoning))
+    if not reason:
+        return requested
+    used, notice = resolve_unserved_model(vendor, requested, reason=reason,
+                                          target_lane=lane, reasoning=reasoning)
+    if used == requested and not record.get("availability") and not require_offered:
+        # Unapproved identities retain the established lane-history recovery path.
+        return requested
+    if notice:
+        result["substitution_notice"] = notice
+        if used == requested:
+            result["error"] = (f"{requested}: {notice['reason']}; approved replacement "
+                               f"{notice['model_used']} is unavailable on this route; no offered successor")
+    elif used == requested and reason and record.get("availability"):
+        result["error"] = f"{requested}: {reason}; no offered successor"
+    return used
 
 
 def warn_successor_substitution(notice):
@@ -876,8 +958,9 @@ def warn_successor_substitution(notice):
         if pair in _warned_successor_pairs:
             return
         _warned_successor_pairs.add(pair)
+    price_message = f"new price per Mtok: {notice.get('price_per_mtok') or 'not known'}; "
     message = (f"[spendguard] {pair[0]} was replaced by {pair[1]}: {notice['reason']} "
-               f"({notice['basis']}); price delta per Mtok: {notice['price_delta_per_mtok']}")
+               f"({notice['basis']}); {price_message}price delta per Mtok: {notice['price_delta_per_mtok']}")
     try:
         warnings.warn(message, UserWarning, stacklevel=2)
     except UserWarning:
@@ -887,13 +970,11 @@ def warn_successor_substitution(notice):
 
 def resolve_delegate_model_successor(vendor, model, lane):
     """Resolve and announce a configured delegate model before estimating or executing it."""
-    reason = known_unserved_reason(vendor, model, target_lane=lane)
-    if not reason:
-        return model, None
-    used, notice = resolve_unserved_model(vendor, model, reason=reason, target_lane=lane)
-    if notice:
-        warn_successor_substitution(notice)
-    return used, notice
+    result = {}
+    used = resolve_request_successor(vendor, model, result, lane=lane, kind="chat")
+    if result.get("error"):
+        result.setdefault("substitution_notice", {})["error"] = result["error"]
+    return used, result.get("substitution_notice")
 
 
 def listed_substitute_candidates(vendor, requested, target_lane, reasoning):
@@ -906,7 +987,7 @@ def listed_substitute_candidates(vendor, requested, target_lane, reasoning):
     candidates = sorted((set(reference_data_accessors.resolve_lane_model_ids(target_lane) or []) | declared)
                         - unserved - {None, ""})
     listing = reference_data_accessors.resolve_lane_listing_model_ids(target_lane)
-    if listing:
+    if listing is not None:
         candidates = sorted(set(listing) - unserved)
     if vendor != "gemini" or target_lane != "gemini":
         return candidates
@@ -921,10 +1002,35 @@ def listed_substitute_candidates(vendor, requested, target_lane, reasoning):
 
 def catalogued_served_successor(vendor, requested, target_lane, reasoning, candidates):
     """Use a catalog successor only when its same-vendor lane spelling is currently listed."""
-    from spendguard.store.reference_data import model_record
+    from spendguard.store.reference_data import model_record, reference_data_accessors
 
-    successor = ((model_record(requested) or {}).get("successor") or {}).get("id")
-    if successor and vendor == "gemini" and target_lane == "gemini":
+    record = model_record(requested, route=target_lane) or {}
+    successor = (record.get("successor") or {}).get("id")
+    visited = {requested}
+    listing = (reference_data_accessors.resolve_lane_listing_model_ids(target_lane)
+               if target_lane and target_lane != BATCH_UNSERVED_LANE else None)
+    while successor:
+        target = model_record(successor, route=target_lane) or {}
+        if successor in visited or (target.get("availability") and target.get("provider") != vendor):
+            return None
+        visited.add(successor)
+        listed_successor = (listed_gemini_tier(successor, reasoning or _split_gemini_reasoning(requested)[1], listing)[0]
+                            if listing is not None and vendor == "gemini" and target_lane == "gemini"
+                            else successor)
+        if not listed_successor:
+            successor = (target.get("successor") or {}).get("id")
+            continue
+        unavailable = (known_unserved_reason(vendor, listed_successor, target_lane, reasoning)
+                       if target.get("availability") or target_lane or successor not in candidates else None)
+        if not reference_data_accessors.resolve_catalog_model_stopped(target) and not unavailable:
+            if listing is not None and listed_successor not in listing:
+                successor = (target.get("successor") or {}).get("id")
+                continue
+            if listing is not None:
+                return listed_successor
+            break
+        successor = (target.get("successor") or {}).get("id")
+    if successor and candidates and vendor == "gemini" and target_lane == "gemini":
         requested_tier = reasoning or _split_gemini_reasoning(requested)[1]
         successor, _ = listed_gemini_tier(successor, requested_tier, candidates)
     return successor
@@ -934,16 +1040,32 @@ def acceptance_lane_served_model(vendor, requested, lane):
     """Resolve a release check and its estimate to the same listed catalog successor, without a call."""
     if not requested:
         return None, None
-    unserved_reason = known_unserved_reason(vendor, requested, target_lane=lane)
-    if not unserved_reason:
+    decision = {}
+    successor = resolve_request_successor(vendor, requested, decision, lane=lane, kind="chat", require_offered=True)
+    if decision.get("error"):
+        return None, decision["error"]
+    notice = decision.get("substitution_notice")
+    return successor, (f"replaced configured {vendor}:{requested} with {vendor}:{successor}: {notice['reason']}"
+                       if notice else None)
+
+
+def approved_catalog_substitution(vendor, requested, target_lane, force, reasoning):
+    """Return a recorded answer before the discretionary substitute chooser or its price bound."""
+    from spendguard.store.reference_data import model_record
+    if not force and served_check(vendor, requested) in ("served", "unchecked"):
         return requested, None
-    candidates = listed_substitute_candidates(vendor, requested, lane, None)
-    successor = catalogued_served_successor(vendor, requested, lane, None, candidates)
-    if successor not in candidates:
-        return None, None
-    reason = (f"replaced configured {vendor}:{requested} with {vendor}:{successor}: "
-              f"{unserved_reason}; the lane no longer serves the configured model")
-    return successor, reason
+    approved = model_record(requested, route=target_lane) or {}
+    availability = approved.get("availability") or {}
+    if not availability:
+        return None
+    if availability.get("reason") and not approved.get("successor"):
+        return requested, availability["reason"]
+    target = catalogued_served_successor(vendor, requested, target_lane, reasoning, ())
+    if target:
+        return target, "owner-approved same-vendor catalog successor"
+    if approved.get("availability") and approved.get("successor"):
+        return requested, "approved successor chain has no offered model on this route"
+    return None
 
 
 def served_substitute(vendor, requested, *, target_lane=None, force=False, reasoning=None):
@@ -960,10 +1082,11 @@ def served_substitute(vendor, requested, *, target_lane=None, force=False, reaso
     (requested, None), so a resolver hiccup degrades to the honest unserved path, never a crash."""
     import json as _json
     import re as _re
-    if not force and served_check(vendor, requested) in ("served", "unchecked"):
-        return requested, None                        # already callable (or can't-check) — nothing to resolve
     from ... import config, models as _models, pricing
     from spendguard.store.reference_data import reference_data_accessors
+    recorded_answer = approved_catalog_substitution(vendor, requested, target_lane, force, reasoning)
+    if recorded_answer is not None:
+        return recorded_answer
     if target_lane:
         cands = listed_substitute_candidates(vendor, requested, target_lane, reasoning)
     else:
@@ -1595,6 +1718,7 @@ _execution_accessors.set_fan_out_resolver(lambda *a, **k: fan_out(*a, **k))
 _execution_accessors.set_first_ok_resolver(lambda *a, **k: first_ok(*a, **k))
 _execution_accessors.set_list_models_resolver(lambda *a, **k: list_models(*a, **k))
 _execution_accessors.set_served_check_resolver(lambda *a, **k: served_check(*a, **k))
+_execution_accessors.set_request_successor_resolver(lambda *a, **k: resolve_request_successor(*a, **k))
 
 
 def _refuse_shed_vendor_fallback(shed_metered, vendor, model):

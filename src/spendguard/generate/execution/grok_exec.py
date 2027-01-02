@@ -241,7 +241,7 @@ def _grok_run_result(completed, full_prompt, started_at, agentic):
     result = {"text": response_text, "in_tok": len(full_prompt) // 4,
               "in_tok_basis": IN_TOK_SPENDGUARD_ESTIMATE,
               "out_tok": len(response_text) // 4, "latency": time.monotonic() - started_at,
-              "error": None if response_text else "grok produced no response"}
+              "error": None if agentic or response_text else "grok produced no response"}
     if agentic:
         return agent_turn_result(result, turn_status, turn_detail)
     return result if response_text else {"error": result["error"]}
@@ -331,7 +331,8 @@ def run_prompt(prompt, system=None, model=None, timeout=TIMEOUT_S, reasoning=Non
                 raise
             return {"error": str(error)}
         if completed.returncode != 0:
-            return {"error": completed.stderr or completed.stdout or "grok exited non-zero"}
+            return {"error": completed.stderr or completed.stdout or "grok exited non-zero",
+                    "exit_status": completed.returncode}
         result = _grok_run_result(completed, full_prompt, started_at, agentic)
         if schema_option_reason:
             result["schema_fallback_reason"] = schema_option_reason

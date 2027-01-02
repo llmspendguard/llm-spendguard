@@ -273,11 +273,11 @@ def _catalogue():
         try:
             rates = pricing.price(model, provider=provider)
         except pricing.PriceUnknownError:
-            pricing.note_unpriced(model)
-            continue
+            rates = {}
         out.append(dict(id=f"{provider}:{model}", model=model, provider=provider,
                         in_usd_per_m=rates.get("in_"), out_usd_per_m=rates.get("out"),
-                        batch_state=rates.get("batch_state"), source="curated"))
+                        batch_state=rates.get("batch_state"), source="curated",
+                        availability=record.get("availability"), successor=record.get("successor")))
     return sorted(out, key=lambda row: (row["provider"] or "~", row["model"]))
 
 

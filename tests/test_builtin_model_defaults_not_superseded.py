@@ -1,33 +1,9 @@
-"""Guard (the lesson enforced): no DECLARED schema default, no module-level model-id constant, and no string
-literal ANYWHERE under src/spendguard may name a model the model catalog records as SUPERSEDED — unless the
-literal is DATA ABOUT that model, exempt through the recorded fixture
-(tests/fixtures/superseded_model_literal_exemptions.json) with one reason per (file, literal) entry.
+"""Guard defaults against stopped models using recorded availability and controlled shutdown dates.
 
-The catalog's own data decides both halves. What is a model id: membership in the catalog's record ids
-(model_catalog.all_records) — never a name pattern. What is superseded: the record's `successor` fact (schema:
-model_catalog.py 'successor'/'successor.id'; validated by _validate_catalog_successor), the same fact the runtime
-successor path (vendor_call.served_substitute) follows.
-
-A MISSING successor is not evidence that a model is current. The catalog writes the fact only when a record is
-retired, and its records carry no family, tier or generation field (and almost none a release date), so it cannot
-say whether a newer sibling exists. Each catalog id therefore has one of three recorded standings:
-  * superseded       — the record has a successor fact.
-  * recorded current — another record's successor fact names it (the catalog validator requires that target to be
-                       a current record).
-  * successor unknown — neither. NOT EVALUABLE: printed by name, never counted as evaluated or as a pass. The
-                       wording of an id is never used to guess.
-
-COVERAGE DENOMINATOR — printed every run, reported separately from a pass:
-  * schema defaults: every SETTINGS entry whose declared default is a string that IS a catalog model id is
-    EVALUATED unless its successor is unknown; every other default (unset, non-string, or a string outside the
-    catalog) is counted NOT EVALUABLE.
-  * module constants: every module-level `NAME = "<literal>"` assignment under src/spendguard whose literal IS a
-    catalog model id is EVALUATED unless its successor is unknown; every other constant is counted NOT EVALUABLE.
-  * all literals: every string literal in the full syntax-tree walk of src/spendguard that IS a catalog model id
-    is EVALUATED unless its successor is unknown (the superseded subset must be fixed or recorded-exempt); every
-    other string literal is counted NOT EVALUABLE.
-A model id that is NOT in the catalog cannot be judged here at all (it may be a lane-spelled or composed id) — it is
-not claimed as covered."""
+An approved future replacement does not make an offered model superseded. Legacy records
+without availability retain the successor-only rule; a missing fact is never inferred current.
+Every model literal is scanned, with historical-data exemptions recorded separately.
+"""
 
 from _pytest_fixture_bridge import align_test_startup_home
 
@@ -68,16 +44,20 @@ def _catalog_ids_and_successors():
     records = model_catalog.all_records()
     ids = set(records)
     successors = {record_id: (record.get("successor") or {}).get("id")
-                  for record_id, record in records.items() if (record.get("successor") or {}).get("id")}
+                  for record_id, record in records.items() if (record.get("successor") or {}).get("id")
+                  and (not record.get("availability") or model_catalog.catalog_model_stopped(record))}
     return ids, successors
 
 
 def catalog_successor_standings(records):
     """(superseded, recorded_current, successor_unknown) — disjoint id sets covering `records`, decided only from
     the successor facts."""
-    superseded = {record_id for record_id, record in records.items() if (record.get("successor") or {}).get("id")}
+    superseded = {record_id for record_id, record in records.items() if (record.get("successor") or {}).get("id")
+                  and (not record.get("availability") or model_catalog.catalog_model_stopped(record))}
     named_as_successor = {records[record_id]["successor"]["id"] for record_id in superseded}
-    recorded_current = (named_as_successor & set(records)) - superseded
+    declared_available = {key for key, record in records.items()
+                          if record.get("availability") and not model_catalog.catalog_model_stopped(record)}
+    recorded_current = ((named_as_successor & set(records)) | declared_available) - superseded
     return superseded, recorded_current, set(records) - superseded - recorded_current
 
 
@@ -180,6 +160,21 @@ def _string_literal_evaluation_counts(ids, unknown_ids):
                 else:
                     not_evaluable += 1
     return evaluated, successor_unknown, not_evaluable
+
+
+def author_superseded_literal_exemptions(entries, destination=SUPERSEDED_LITERAL_EXEMPTIONS_FIXTURE):
+    """Validate owner-authored historical reasons against live syntax sites, then render the record."""
+    fixture = json.loads(destination.read_text())
+    _ids, successors = _catalog_ids_and_successors()
+    live = {(path, value) for path, _line, value in _superseded_literal_sites(successors)}
+    authored = {(entry["file"], entry["literal"]): entry for entry in fixture["exemptions"]}
+    for entry in entries:
+        pair = (entry["file"], entry["literal"])
+        if pair not in live or not entry.get("reason"):
+            raise ValueError(f"historical exemption needs a live literal and an authored reason: {pair}")
+        authored[pair] = entry
+    fixture["exemptions"] = list(authored.values())
+    destination.write_text(json.dumps(fixture, indent=2, ensure_ascii=False) + "\n")
 
 
 def test_superseded_literals_are_fixed_or_recorded():
