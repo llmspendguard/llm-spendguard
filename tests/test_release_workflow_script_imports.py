@@ -223,6 +223,7 @@ def check_release_workflow_script_imports():
     check_release_workflow_parser_pins()
     commands = release_script_import_commands(RELEASE_WORKFLOW_FILE.read_text())
     expected = [
+        'python scripts/ci/ci_tree_evidence.py publish',
         'PYTHONPATH=src python tests/test_packaging_data_files.py --archives dist',
         'PYTHONPATH=src python tests/test_packaging_data_files.py dist',
     ]
