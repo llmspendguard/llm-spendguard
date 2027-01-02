@@ -352,6 +352,7 @@ def proof_child(scenario):
             started = time.monotonic()
             exception_chain = []
             refusal_result = None
+            finished_price_estimate = None
             warning_window = contextlib.ExitStack()
             warning_origin_by_record.clear()
             if scenario.get('unlabelled'):
@@ -420,6 +421,11 @@ def proof_child(scenario):
                             value = openai.OpenAI().chat.completions.create(
                                 model=model, messages=[{'role': 'user', 'content': PROMPT}],
                                 max_completion_tokens=OUTPUT_LIMIT)
+                            estimate, basis = pricing.estimated_model_token_cost(
+                                model, 'openai', value.usage.prompt_tokens, value.usage.completion_tokens)
+                            finished_price_estimate = {
+                                'amount_nano': round(estimate * NANO_PER_DOLLAR), 'basis': basis,
+                                'in_tok': value.usage.prompt_tokens, 'out_tok': value.usage.completion_tokens}
                         elif path == 'unknown_openai_batch':
                             value = submit.submit_chat_tasks([PROMPT], model, intent=INTENT, avg_out_tokens=EXPECTED_OUTPUT_TOKENS)
                         else:
@@ -481,17 +487,24 @@ def proof_child(scenario):
             except Exception as exc:
                 spend = 'error:' + type(exc).__name__
                 reads.append({'path': path, 'intent': intent, 'elapsed': time.monotonic() - read_started, 'chain': proof_exception_chain(exc)})
-            outcomes.append({'path': path, 'intent': intent, 'outcome': outcome, 'elapsed': elapsed, 'chain': exception_chain, 'spend': spend, 'doors': doors[first_door:], 'request_count': len(requests) - first_request, 'writer_outcomes': list(writer_outcomes), 'price_outcomes': list(price_outcomes), 'refusal_result': refusal_result})
+            outcomes.append({'path': path, 'intent': intent, 'outcome': outcome, 'elapsed': elapsed, 'chain': exception_chain, 'spend': spend, 'doors': doors[first_door:], 'request_count': len(requests) - first_request, 'writer_outcomes': list(writer_outcomes), 'price_outcomes': list(price_outcomes), 'refusal_result': refusal_result, 'finished_price_estimate': finished_price_estimate})
             if scenario.get('stop_on_refusal') and outcome != 'admitted':
                 break
     db = pathlib.Path(config.db_path())
     rows = []
+    estimate_rows = []
     table_present = False
     if db.exists():
         with sqlite3.connect(db.resolve().as_uri() + '?mode=ro', uri=True) as connection:
             if connection.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='calls'").fetchone():
                 table_present = True
                 rows = [list(row) for row in connection.execute('SELECT intent, cost_nano, prompt_hash, prompt_snip, output_snip FROM calls')]
+                if any(path == 'unknown_realtime' for path, _ in scenario['sequence']):
+                    connection.row_factory = sqlite3.Row
+                    estimate_rows = [dict(row) for row in connection.execute(
+                        'SELECT id, cost, cost_basis, kind, in_tok, out_tok FROM calls')]
+    realtime_records = ([json.loads(line) for line in realtime_spend_recorder.RT_LOG.read_text().splitlines()]
+                        if any(path == 'unknown_realtime' for path, _ in scenario['sequence']) else [])
     final_spend = {}
     for intent in (set() if scenario.get('no_ledger') or scenario.get('nonstring_intent') else {item[1] for item in scenario['sequence']}):
         read_started = time.monotonic()
@@ -500,7 +513,7 @@ def proof_child(scenario):
         except Exception as exc:
             final_spend[intent] = 'error:' + type(exc).__name__
             reads.append({'path': 'final_spend', 'intent': intent, 'elapsed': time.monotonic() - read_started, 'chain': proof_exception_chain(exc)})
-    print('RESULT ' + json.dumps({'outcomes': outcomes, 'rows': rows, 'final_spend': final_spend, 'reads': reads, 'table_present': table_present, 'warnings': captured_warnings, 'batch_gap_payloads': batch_gap_payloads, 'requests': requests}), flush=True)
+    print('RESULT ' + json.dumps({'outcomes': outcomes, 'rows': rows, 'estimate_rows': estimate_rows, 'realtime_records': realtime_records, 'final_spend': final_spend, 'reads': reads, 'table_present': table_present, 'warnings': captured_warnings, 'batch_gap_payloads': batch_gap_payloads, 'requests': requests}), flush=True)
 
 
 
@@ -662,16 +675,28 @@ def proof_check_case(kind, reference, actual):
     if kind == 'X':
         outcome, = actual['outcomes']
         if outcome['path'].startswith('unknown_'):
-            batch = outcome['path'] != 'unknown_realtime'
             print('UNKNOWN_PRICE_ESTIMATE ' + outcome['path'] + ' ' + json.dumps({
                 'price_exceptions': outcome['price_outcomes'],
                 'result': outcome['refusal_result'], 'rows': actual['rows']}), flush=True)
             if (outcome['outcome'] != 'admitted' or not outcome['request_count']
                     or 'PriceUnknownError' not in outcome['price_outcomes']
-                    or bool(actual['rows']) != batch
+                    or not actual['rows']
                     or any(row[0] != INTENT or not isinstance(row[1], int) or row[1] <= 0
                            or any(value is not None for value in row[2:]) for row in actual['rows'])):
                 raise AssertionError('product: unknown price estimate outcome ' + repr(outcome))
+            if outcome['path'] == 'unknown_realtime':
+                expected = outcome['finished_price_estimate']
+                assert expected and expected['basis'] and expected['amount_nano'] > 0, outcome
+                call, = actual['rows']
+                row, = actual['estimate_rows']
+                assert call[1] == expected['amount_nano'], actual
+                assert outcome['spend'] == actual['final_spend'][INTENT] == expected['amount_nano'], actual
+                assert row['in_tok'] == expected['in_tok'] and row['out_tok'] == expected['out_tok'], row
+                assert row['cost_basis'] == 'price_estimate' and row['kind'] == 'realtime', row
+                assert round(row['cost'] * NANO_PER_DOLLAR) == expected['amount_nano'], row
+                telemetry, = actual['realtime_records']
+                assert telemetry['calls'] == 1 and telemetry['cost'] == 0, telemetry
+                assert telemetry['in_tok'] == row['in_tok'] and telemetry['out_tok'] == row['out_tok'], telemetry
         elif (outcome['outcome'] != 'admitted' or not outcome['request_count']
               or not outcome['writer_outcomes'] or any(item != 'returned' for item in outcome['writer_outcomes'])
               or actual['rows']):

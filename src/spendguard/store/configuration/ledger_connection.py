@@ -898,6 +898,8 @@ def fresh_ledger_conn(ensure_schema, path=None, *, sqlite_busy_timeout_ms=None):
     inspection) opened `with contextlib.closing(...)` and CLOSED. Deliberately NOT the pooled connection, so closing it
     can never corrupt the pool. `path` selects the file (default: the shared ledger, db_path())."""
     path = path or db_path()
+    require_ledger_home_alignment(path)
+    Path(path).expanduser().resolve().parent.mkdir(parents=True, exist_ok=True)
     c = open_ledger_connection(path)
     try:
         ensure_ledger_schema(c, ensure_schema, sqlite_busy_timeout_ms=sqlite_busy_timeout_ms)

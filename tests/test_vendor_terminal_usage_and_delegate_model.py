@@ -19,11 +19,13 @@ from spendguard.generate.execution import adapters, antigravity_exec, subscripti
 from spendguard.interface import cli
 from spendguard.manage.token_operations import delegate_router
 from spendguard.store.configuration import config
+from spendguard.store.configuration import ledger_connection
 from spendguard.store.reference_data import models, reference_data_accessors
 from test_successor_request_doors import (
     SuccessorDoorTransport, successor_door_offline, successor_door_call,
     SUCCESSOR_DOOR_SCHEDULED, SUCCESSOR_DOOR_NEW, SUCCESSOR_DOOR_BEFORE,
     SUCCESSOR_DOOR_PROMPT, SUCCESSOR_DOOR_INTENT,
+    SUCCESSOR_DOOR_EMBED_NEW,
 )
 
 TERMINAL_DELEGATE_PLAN = "zai-coding"
@@ -36,6 +38,23 @@ GEMINI_SUCCESSOR_PLAN_CASES = tuple(
     for family, efforts in (("gemini-3.8-flash", ("low", "medium", "high")),
                            ("gemini-4-hydrogen", ("low", "medium", "high", "xhigh")))
     for effort in efforts)
+
+
+def test_first_chat_and_embedding_request_create_missing_ledger_parent():
+    """Both real doors read model facts before any other state writer runs."""
+    for door in ('chat', 'embedding'):
+        with tempfile.TemporaryDirectory(prefix='sg-missing-ledger-parent-') as directory:
+            target = Path(directory) / door / Path(config.db_path()).name
+            assert not target.parent.exists()
+            transport = SuccessorDoorTransport()
+            with successor_door_offline(transport), patch.object(ledger_connection, 'db_path', return_value=str(target)):
+                if door == 'chat':
+                    result = successor_door_call(SUCCESSOR_DOOR_NEW)
+                    assert not result.get('error') and result.get('text'), result
+                else:
+                    result = adapters.embed([SUCCESSOR_DOOR_PROMPT], model=SUCCESSOR_DOOR_EMBED_NEW)
+                    assert not result.get('error') and result.get('vectors'), result
+            assert target.is_file() and len(transport.sent) == 1, (target, transport.sent)
 
 
 def test_gemini_plan_successors_preserve_all_seven_requested_levels():
@@ -188,7 +207,8 @@ if __name__ == "__main__":
     gate.install(register_interpreter=False)
     spendguard.require()
     failures = []
-    for check in (test_usage_bearing_refusal_is_one_cli_ask_send,
+    for check in (test_first_chat_and_embedding_request_create_missing_ledger_parent,
+                  test_usage_bearing_refusal_is_one_cli_ask_send,
                   test_json_exception_replaces_once_through_chat_door,
                   test_gemini_plan_successors_preserve_all_seven_requested_levels,
                   test_delegate_notice_uses_executor_model_and_names_planned_model,
