@@ -4,15 +4,18 @@ from _pytest_fixture_bridge import align_test_startup_home
 
 align_test_startup_home(prefix="sg-test-http-stale-drain-")
 
+import signal
 import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from unittest.mock import patch
 
-from spendguard.interface.mcp_server import DrainableThreadedHTTPServer
+from spendguard.interface.mcp_server import DrainableThreadedHTTPServer, serve_http_until_interrupted
 from spendguard.platform import release
 
 
 TEST_WAIT_S = 10.0
 TEST_TARGET_IDENTITY = "target-source"
+TEST_LOCAL_ADDRESS = ("127.0.0.1", 0)
 
 
 class FakeThreadedHTTPBase:
@@ -84,5 +87,40 @@ def test_threaded_http_exits_only_after_requests_finish():
             thread.join(TEST_WAIT_S)
 
 
+class InterruptedWhileDestroyed:
+    """Receive Ctrl-C inside a destructor, where Python discards the exception."""
+
+    def __del__(self):
+        signal.raise_signal(signal.SIGINT)
+
+
+def test_interrupt_lost_in_a_destructor_still_stops_the_server():
+    class Server(DrainableThreadedHTTPServer, ThreadingHTTPServer):
+        ticks = 0
+
+        def service_actions(self):
+            self.ticks += 1
+            if self.ticks == 1:
+                InterruptedWhileDestroyed()
+            assert self.ticks == 1, "the server went on after the interrupt"
+
+    discarded = []
+    previous_handler = signal.signal(signal.SIGINT, signal.default_int_handler)
+    try:
+        with patch("sys.unraisablehook", lambda lost: discarded.append(lost.exc_type)), \
+             Server(TEST_LOCAL_ADDRESS, BaseHTTPRequestHandler) as server:
+            try:
+                serve_http_until_interrupted(server, poll_interval=0)
+            except KeyboardInterrupt:
+                pass
+            else:
+                raise AssertionError("the server ended without reporting the interrupt")
+        assert discarded == [KeyboardInterrupt], discarded
+        assert signal.getsignal(signal.SIGINT) is signal.default_int_handler
+    finally:
+        signal.signal(signal.SIGINT, previous_handler)
+
+
 if __name__ == "__main__":
     test_threaded_http_exits_only_after_requests_finish()
+    test_interrupt_lost_in_a_destructor_still_stops_the_server()
