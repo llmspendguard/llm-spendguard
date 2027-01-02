@@ -2,10 +2,20 @@
 
 All notable changes to **llm-spendguard**. Format loosely follows Keep a Changelog; dates are UTC.
 
-## [0.16.102] — 2027-01-01
+## [0.16.102] — 2027-01-02
+
+### Added
+- **Every known model has an answer for the day its vendor stops it.** The catalog names a successor at the same vendor,
+  or the reason there is none, for every older chat, plan, embedding and image model. A successor is used only once the
+  vendor has stopped the old model, keeps the requested effort level, and the caller is told.
 
 ### Fixed
-- Completed usage with an unknown model price counts toward every budget as a labelled estimate; later prices and bills replace that estimate. Usage-bearing refusals are sent once, vendor-coded missing models share successor recovery, batch collection retains substitution and recovery facts, and delegate reports the model actually used.
+- **Use of a model without a known price counts toward every budget after the call too,** as a labelled estimate. A later
+  price or bill replaces it.
+- **A refusal the vendor charged for is never sent again by itself.** It is recorded once with its cost.
+- **A vendor's "no such model" code is recognised in every form it is sent,** so the successor is used.
+- **Replacement notices stay with batch jobs** until their results are collected, also for older jobs.
+- **A delegated job names the model that did the work first,** and the planned one when it differs.
 
 ## [0.16.101] — 2026-12-31
 
@@ -18,8 +28,13 @@ All notable changes to **llm-spendguard**. Format loosely follows Keep a Changel
   no record is deleted.
 
 ### Fixed
+- **Ctrl-C always stops the local web and MCP servers.** Python could discard it when it came at the moment a finished
+  helper program was cleaned up; the server then went on.
 - **An agent job that made its edits is finished, also when it ends without a closing text.** It was called refused. Actions
   the agent was not allowed to take are named in the result, and only a job that never started is called refused.
+- **Codex calls wait while the shared helper changes over.** They were refused at once after every update until the new
+  helper had warmed all its workers. The helper now serves first and warms afterwards, repairs a lost connection point,
+  and ends in limited time. A call waits only within the time it already has.
 - **The release check asks each route for an exact echo** and keeps the expected value with the record, so a model's
   arithmetic no longer decides whether a route works.
 - **Use-log records survive rotation races.** Appends retry when the live file changes, and readers rescan when an archive changes during the read.

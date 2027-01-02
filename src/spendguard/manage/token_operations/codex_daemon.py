@@ -615,6 +615,7 @@ class _CodexDaemonPool:
     _pool_exited = False
     _pool_fork_pending = False
     _pool_fork_lock = threading.Lock()
+    _pool_starters = None
 
     def __init__(self, worker_factory, size=None):
         from .dispatch import _Bucket, codex_pool_sizing_snapshot
@@ -639,6 +640,9 @@ class _CodexDaemonPool:
         self._pool_exited = False   # one-way latch set by pool_shutdown (the interpreter-exit path)
         self._pool_monitor = None
         self._pool_recoveries = set()
+        self._pool_starters = None
+        self._pool_warming = set()
+        self._pool_warm_results = {}
         self._pool_degraded = {}
         self._pool_restart_requested = threading.Event()
         self._pool_lifecycle_events = deque(maxlen=_POOL_LIFECYCLE_LOG_CAPACITY)
@@ -716,44 +720,65 @@ class _CodexDaemonPool:
     def _remove_pool_worker_home(self, worker):
         _remove_codex_worker_home(self._worker_homes.pop(id(worker), None))
 
-    def pool_ensure_running(self):
-        self._ensure_codex_pool_after_fork()
-        if self._pool_exited:
-            # After pool_shutdown (the interpreter-exit path), no pool thread
-            # restarts: a late caller gets "not running" instead of workers and a
-            # monitor nobody will stop.
-            return None
-        # Before warming a fresh pool, reclaim any codex app-servers orphaned by a previously-dead host, so a new
-        # pool never starts on top of a pile of leaked servers from earlier sessions.
+    def _pool_reclaim_before_warming(self):
         _reap_codex_orphans()
         for worker_home in tuple(self._worker_homes.values()):
             report = _reap_orphaned_codex_worker_homes(Path(worker_home).parent)
             if report["errors"]:
                 config.warn_once(f"[spendguard] codex worker-home orphan reap gaps: {report['errors']}")
-        # Warm concurrently; the inherited per-instance spawn lock also makes concurrent callers safe.
-        results = [None] * self._size
 
-        def warm_pool_child(index, worker):
-            try:
-                already_running = worker.running()
-                results[index] = worker.ensure_running()
-                if results[index] is not None and not already_running:
-                    self._pool_record_lifecycle("spawn", "initial warmup", worker)
-            except Exception as exc:
-                config.warn_once(f"[spendguard] codex pool startup: {exc}")
+    def _pool_warm_reserved_worker(self, worker):
+        result = None
+        try:
+            if self._pool_stopping.is_set():
+                return
+            already_running = worker.running()
+            result = worker.ensure_running()
+            if result is not None and not already_running:
+                self._pool_record_lifecycle("spawn", "initial warmup", worker)
+        except Exception as exc:
+            config.warn_once(f"[spendguard] codex pool startup: {exc}")
+        finally:
+            with self._pool_lock:
+                self._pool_warming.discard(id(worker))
+                self._pool_warm_results[id(worker)] = result
+                stopping = self._pool_stopping.is_set()
+                if not stopping and result is not None:
+                    self._idle_workers.append(worker)
+                self._pool_lock.notify_all()
+            if stopping:
+                worker.shutdown()
+            elif result is None:
+                self._pool_start_recovery(worker, owns_slot=False)
 
-        starters = [threading.Thread(target=warm_pool_child, args=(index, worker), daemon=True)
-                    for index, worker in enumerate(self._workers)]
-        for starter in starters:
-            starter.start()
-        for starter in starters:
-            starter.join()
+    def pool_start_warming(self):
+        """Reserve starters before admitting calls; publish each ready child independently."""
+        self._ensure_codex_pool_after_fork()
         with self._pool_lock:
-            if self._pool_monitor is None or not self._pool_monitor.is_alive():
-                self._pool_stopping.clear()
-                self._pool_monitor = threading.Thread(target=self._pool_maintain_warmth, daemon=True)
-                self._pool_monitor.start()
-        return next((result for result in results if result is not None), None)
+            if self._pool_exited or self._pool_starters is not None:
+                return
+            self._pool_warming = {id(worker) for worker in self._idle_workers}
+            self._idle_workers.clear()
+            self._pool_starters = tuple(threading.Thread(target=self._pool_warm_reserved_worker,
+                                                        args=(worker,), daemon=True) for worker in self._workers)
+            self._pool_monitor = threading.Thread(target=self._pool_maintain_warmth, daemon=True)
+        threading.Thread(target=self._pool_launch_starters, daemon=True).start()
+
+    def _pool_launch_starters(self):
+        """Reaping and worker startup never own a serving or stopping lock."""
+        self._pool_reclaim_before_warming()
+        with self._pool_lock:
+            if self._pool_stopping.is_set():
+                return
+            for starter in self._pool_starters:
+                starter.start()
+            self._pool_monitor.start()
+
+    def pool_ensure_running(self):
+        self.pool_start_warming()
+        with self._pool_lock:
+            self._pool_lock.wait_for(lambda: not self._pool_warming or self._pool_exited)
+            return next((result for result in self._pool_warm_results.values() if result is not None), None)
 
     def _pool_maintain_warmth(self):
         interval = config.codex_daemon_pool_settings()["health_interval_s"]
@@ -809,11 +834,11 @@ class _CodexDaemonPool:
         if release_slot:
             self._slots.release()
 
-    def _pool_start_recovery(self, worker, retire=False):
+    def _pool_start_recovery(self, worker, retire=False, owns_slot=True):
         """Transfer exactly one existing lease to the existing asynchronous recovery path."""
         def supervise_pool_recovery():
             try:
-                self._pool_recover_worker(worker, retire)
+                self._pool_invoke_recovery(worker, retire, owns_slot)
             except BaseException as exc:
                 with self._pool_lock:
                     if not self._pool_stopping.is_set():
@@ -826,9 +851,15 @@ class _CodexDaemonPool:
                 recovery.start()
                 self._pool_recoveries.add(recovery)
                 return
-        self._pool_checkin_worker(worker)
+        self._pool_checkin_worker(worker, release_slot=owns_slot)
 
-    def _pool_recover_worker(self, worker, retire=False):
+    def _pool_invoke_recovery(self, worker, retire, owns_slot):
+        if owns_slot:
+            self._pool_recover_worker(worker, retire)
+        else:
+            self._pool_recover_worker(worker, retire, owns_slot=False)
+
+    def _pool_recover_worker(self, worker, retire=False, owns_slot=True):
         """Keep a failed child's lease until its own lifecycle has reaped and replaced it."""
         with self._pool_lock:
             slot_index = self._workers.index(worker)
@@ -836,7 +867,6 @@ class _CodexDaemonPool:
         backoff = settings["respawn_backoff_s"]
         ceiling = max(backoff, settings["resource_exhaustion_backoff_s"], settings["health_interval_s"])
         reaped = False
-        owns_slot = True
         try:
             while not self._pool_stopping.is_set():
                 try:
@@ -954,7 +984,7 @@ class _CodexDaemonPool:
                     failure["error"] = "codex admission deadline expired"
                 return failure
             with self._pool_lock:
-                if not any(id(candidate) not in attempted_workers for candidate in self._idle_workers):
+                if self._pool_may_expand_checkout(attempted_workers):
                     worker = self._pool_worker_factory()
                     self._configure_pool_worker(len(self._workers), worker,
                                                 config.codex_daemon_pool_settings()["isolate_homes"])
@@ -1075,6 +1105,14 @@ class _CodexDaemonPool:
             result = {key: value for key, value in result.items() if key != "auth_error"}
         return result
 
+    def _pool_may_expand_checkout(self, attempted_workers):
+        return not self._pool_has_pending_starts() and not any(
+            id(candidate) not in attempted_workers for candidate in self._idle_workers)
+
+    def _pool_has_pending_starts(self):
+        return (self._pool_warming or self._pool_degraded
+                or any(recovery.is_alive() for recovery in self._pool_recoveries))
+
     def _pool_finish_expired_lease(self, worker, completed, idle_s):
         """Retain the exclusive slot until the timed-out call returns or stops progressing."""
         while not completed.wait(idle_s):
@@ -1139,17 +1177,82 @@ class _CodexDaemonPool:
             monitor = self._pool_monitor
             recoveries = tuple(self._pool_recoveries)
             workers = tuple(self._workers)
-        for worker in workers:
-            if worker.running():
-                self._pool_record_lifecycle("retire", "pool shutdown", worker)
-            worker.shutdown()
-            self._remove_pool_worker_home(worker)
+            self._pool_lock.notify_all()
+        if deadline is None:
+            deadline = time.monotonic() + config.read_declared_package_exit_grace_s()
+        self._pool_finish_stopping(workers, monitor, recoveries, deadline)
+
+    def _pool_finish_stopping(self, workers, monitor, recoveries, deadline):
+        children = tuple(self._pool_capture_child_identity(worker) for worker in workers)
+        stoppers = tuple(threading.Thread(target=self._pool_stop_child, args=(worker,), daemon=True)
+                         for worker in workers)
+        for stopper in stoppers:
+            stopper.start()
         from spendguard.store.configuration import join_package_exit_thread
-        join_package_exit_thread(monitor, deadline)
+        for thread in (*stoppers, monitor, *recoveries, *(self._pool_starters or ())):
+            join_package_exit_thread(thread, deadline)
         for recovery in recoveries:
-            join_package_exit_thread(recovery, deadline)
             if recovery.is_alive():
                 config.warn_once(f"[spendguard] codex pool recovery thread did not stop: {recovery.name}")
+        for child in (*children, *self._pool_capture_unpublished_children()):
+            self._pool_kill_recorded_child(child)
+
+    def _pool_stop_child(self, worker):
+        worker._retired_from_pool = True
+        if worker.running():
+            self._pool_record_lifecycle("retire", "pool shutdown", worker)
+        worker.shutdown()
+        self._remove_pool_worker_home(worker)
+
+    def _pool_capture_child_identity(self, worker):
+        from .lane_orphan_provenance import read_recorded_lane_group
+        import psutil
+
+        child = getattr(worker, "_proc", None)
+        if child is None or not isinstance(child.pid, int):
+            return
+        try:
+            record = read_recorded_lane_group(child.pid)
+            if (record is not None and record["owner_pid"] == os.getpid()
+                    and record["owner_start_time"] == psutil.Process().create_time()):
+                return record
+        except (OSError, psutil.Error) as exc:
+            config.warn_once(f"[spendguard] codex pool child cleanup identity unavailable: {exc}")
+
+    def _pool_capture_unpublished_children(self):
+        """A child stuck in its handshake has provenance before it has worker._proc."""
+        from .lane_orphan_provenance import LANE_PROVENANCE_DIRECTORY, read_recorded_lane_group
+        import psutil
+
+        owner_pid = os.getpid()
+        owner_started = psutil.Process(owner_pid).create_time()
+        children = []
+        for path in (config.HOME / LANE_PROVENANCE_DIRECTORY).glob("*.json"):
+            try:
+                record = read_recorded_lane_group(int(path.stem))
+                if (record is not None and record["owner_pid"] == owner_pid
+                        and record["owner_start_time"] == owner_started
+                        and record["lane"] == _CodexDaemon._LANE_LABEL):
+                    children.append(record)
+            except psutil.NoSuchProcess:
+                continue
+            except (OSError, ValueError, psutil.Error) as exc:
+                config.warn_once(f"[spendguard] codex pool unpublished child identity unavailable: {exc}")
+        return children
+
+    def _pool_kill_recorded_child(self, record):
+        """Revalidate the captured PID/start identity before signalling a stuck child."""
+        from .lane_orphan_provenance import read_recorded_lane_group
+        from .process_group_reaper import PROCESS_GROUP_FORCE_KILL_SIGNAL, signal_owned_process_group
+        import psutil
+
+        if record is None:
+            return
+        try:
+            if read_recorded_lane_group(record["root_pid"]) == record:
+                signal_owned_process_group(record["pgid"], PROCESS_GROUP_FORCE_KILL_SIGNAL)
+        except (OSError, psutil.Error) as exc:
+            config.warn_once(f"[spendguard] codex pool child cleanup identity unavailable: {exc}")
 
     def _reset_codex_pool_in_child(self):
         """Discard inherited leases, locks, and worker transports after fork."""
