@@ -175,7 +175,9 @@ class CodexAdmissionBoundsGuards(unittest.TestCase):
                 with self.assertRaises(codex_daemon_broker._BrokerOwnerAbsent):
                     codex_daemon_broker._connect_broker_with_missing_cache(connection, path)
             self.assertEqual(connection.connect.call_count, 1)
-            path.unlink()
+            # Keep the old file so that its number cannot be reused: Linux can give a
+            # new file the old number and, within one clock tick, the same change time.
+            path.rename(path.with_suffix(".previous"))
             path.touch()
             connection.connect.side_effect = None
             codex_daemon_broker._connect_broker_with_missing_cache(connection, path)

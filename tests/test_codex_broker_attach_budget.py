@@ -255,6 +255,7 @@ def test_broker_startup_expiry_refuses_before_reattach():
             codex_daemon_broker, monotonic=lambda: now[0])), \
             patch.object(broker, "_call_owner", side_effect=[None, {"text": "unexpected"}]) as call, \
             patch.object(broker, "_broker_owner_lock_available", return_value=True), \
+            patch.object(codex_broker_owner, "launchd_codex_broker_owner_supported", return_value=True), \
             patch.object(codex_broker_owner, "ensure_codex_broker_owner_running", side_effect=delayed_start):
         result = broker._attach_or_start_broker({"admission_deadline": deadline})
     assert result.get("reason") == "dispatch_saturated"
