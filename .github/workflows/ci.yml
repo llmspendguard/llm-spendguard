@@ -95,7 +95,7 @@ jobs:
           echo "reused=false" >> "$GITHUB_OUTPUT"
           echo "python-versions=$(python -c 'import json,os; versions=json.loads(os.environ["CI_TEST_PYTHON_VERSIONS"]); print(json.dumps(versions[:1] if os.environ["CI_EVENT"] == "pull_request" else versions))')" >> "$GITHUB_OUTPUT"
           if [ "$CI_EVENT" = push ]; then
-            python -m scripts.ci.ci_tree_evidence reuse --directory "$RUNNER_TEMP/selection-plan"
+            python scripts/ci/ci_tree_evidence.py reuse --directory "$RUNNER_TEMP/selection-plan"
           fi
           if [ -f "$RUNNER_TEMP/selection-plan/reuse.json" ]; then
             python -c 'import json,sys; r=json.load(open(sys.argv[1])); print("reused=true"); print("reuse-run-id="+str(r["run_id"])); print("reuse-head-sha="+r["head_sha"])' "$RUNNER_TEMP/selection-plan/reuse.json" >> "$GITHUB_OUTPUT"

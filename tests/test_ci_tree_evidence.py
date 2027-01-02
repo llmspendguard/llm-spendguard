@@ -142,7 +142,7 @@ def test_tree_ci_workflow_transport():
     assert jobs['dependency-map']['if'] == "needs.gate-plan.outputs.complete == 'true' && " + TREE_RECORD_SKIP
     assert 'if' not in jobs['pricing-check'] and 'needs' not in jobs['pricing-check']
     plan = next(step for step in jobs['gate-plan']['steps'] if step.get('id') == 'plan')
-    assert 'if [ "$CI_EVENT" = push ]; then\n  python -m scripts.ci.ci_tree_evidence reuse' in plan['run']
+    assert 'if [ "$CI_EVENT" = push ]; then\n  python scripts/ci/ci_tree_evidence.py reuse' in plan['run']
     assert 'echo "$shards" > "$RUNNER_TEMP/selection-plan/shards.json"' in plan['run']
     transport = jobs['gate-plan']['steps'][-1]
     assert transport['if'] == "steps.plan.outputs.reused == 'true'"
