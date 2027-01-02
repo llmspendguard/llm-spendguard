@@ -16,8 +16,6 @@ from _pytest_fixture_bridge import align_test_startup_home
 align_test_startup_home(prefix="sg-test-release-green-pointer-")
 import os
 import pathlib
-import shutil
-import stat
 import subprocess
 import sys
 import tempfile
@@ -203,69 +201,11 @@ record_script_check(
 
 with tempfile.TemporaryDirectory(prefix="release-gate-contract-") as release_gate_temp_directory:
     release_gate_temp_path = pathlib.Path(release_gate_temp_directory)
-    fake_gh_path = release_gate_temp_path / "gh"
-    fake_gh_path.write_text("#!/usr/bin/env bash\nprintf '%s\\n' \"$FAKE_GH_SUCCESSFUL_RUN_COUNT\"\n")
-    fake_gh_path.chmod(fake_gh_path.stat().st_mode | stat.S_IXUSR)
-    release_gate_environment = os.environ.copy()
-    release_gate_environment.update({
-        "GITHUB_REPOSITORY": "test-owner/test-repository",
-        "GITHUB_SHA": "1" * 40,
-        "PATH": os.pathsep.join((
-            str(release_gate_temp_path), str(pathlib.Path(sys.executable).parent), release_gate_environment["PATH"],
-        )),
-    })
-    exact_sha_gate_script_path = repository_root / RELEASE_EXACT_SHA_GATE_SCRIPT
-
-    zero_success_environment = release_gate_environment | {"FAKE_GH_SUCCESSFUL_RUN_COUNT": "0"}
-    zero_success_result = subprocess.run(
-        ["bash", str(exact_sha_gate_script_path)], cwd=repository_root, env=zero_success_environment,
-        capture_output=True, text=True, check=False,
-    )
-    record_script_check(fails, "exact-SHA gate exits nonzero and annotates zero successful CI runs",
-        zero_success_result.returncode != 0
-        and "::error::" in zero_success_result.stdout + zero_success_result.stderr)
-
-    successful_ci_environment = release_gate_environment | {"FAKE_GH_SUCCESSFUL_RUN_COUNT": "2"}
-    successful_ci_result = subprocess.run(
-        ["bash", str(exact_sha_gate_script_path)], cwd=repository_root, env=successful_ci_environment,
-        capture_output=True, text=True, check=False,
-    )
-    record_script_check(fails, "exact-SHA gate exits zero when successful CI proof exists",
-        successful_ci_result.returncode == 0)
-
-    # Exercise the actual jq filter used by gh with distinct workflow events.
-    release_jq_executable = shutil.which("jq")
-    if release_jq_executable:
-        fake_gh_path.write_text(
-            '#!/usr/bin/env bash\n'
-            'while [ "$1" != "--jq" ]; do shift; done\n'
-            'shift\n'
-            'exec "$RELEASE_TEST_JQ" "$1" "$RELEASE_TEST_RUNS"\n'
-        )
-        release_run_fixture_path = release_gate_temp_path / "runs.json"
-        release_filter_environment = release_gate_environment | {
-            "RELEASE_TEST_JQ": release_jq_executable,
-            "RELEASE_TEST_RUNS": str(release_run_fixture_path),
-        }
-        import json
-        for event, branch, conclusion, expected in (
-            ("pull_request", "main", "success", False),
-            ("push", "feature", "success", False),
-            ("push", "main", "failure", False),
-            ("push", "main", "success", True),
-        ):
-            release_run_fixture_path.write_text(json.dumps({"workflow_runs": [{
-                "head_sha": release_filter_environment["GITHUB_SHA"], "event": event,
-                "head_branch": branch, "conclusion": conclusion,
-            }]}))
-            release_filter_result = subprocess.run(
-                ["bash", str(exact_sha_gate_script_path)], cwd=repository_root,
-                env=release_filter_environment, capture_output=True, text=True, check=False,
-            )
-            record_script_check(fails, f"release CI proof: {event} on {branch}, {conclusion}",
-                (release_filter_result.returncode == 0) is expected)
-    else:
-        print("  [SKIP] release CI event filter needs jq")
+    from test_ci_tree_evidence import verify_ci_tagged_commit_recordings
+    verify_ci_tagged_commit_recordings()
+    release_gate_environment = os.environ | {
+        "PATH": os.pathsep.join((str(pathlib.Path(sys.executable).parent), os.environ["PATH"])),
+    }
 
     temporary_version_source_path = release_gate_temp_path / "_version.py"
     temporary_version_source_path.write_text('__version__ = "3.4.5"\n')

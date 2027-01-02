@@ -406,3 +406,23 @@ again: the retention code compares the entire file stat across an SQLite read,
 and on this scratch filesystem the read changes access time. This is a
 filesystem-sensitive behavior, not proven to be solely a harness defect.
 Those two failures remain unresolved; the pristine scratch suite is not clean.
+
+
+## Reusing a full run after a squash merge
+
+A push may reuse a completed full CI run from this repository when GitHub records
+the same git tree and every configured Python and shard succeeded. Commit messages
+and commit IDs do not establish equivalence. Missing, failed, partial, ambiguous,
+expired or unavailable evidence runs the full suite. Manual and nightly runs
+always run in full; pull request selection is unchanged.
+
+The gate-plan summary and selection-plan artifact name the original run and head
+commit. Coverage, readiness and timing evidence come from that run. Its verified
+dependency map is published for the new commit, with the original run recorded,
+so subsequent pull requests still have exact-commit selection evidence. Pricing,
+security and other service-dependent checks continue to run.
+
+Publication still requires a successful main push run for the tagged commit.
+The release guard independently follows any reuse reference and verifies the
+original full run, artifacts and tree equality again. A reference cannot point
+to another reused run.

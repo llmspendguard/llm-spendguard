@@ -77,6 +77,8 @@ SHARD_GUARD_VERDICT_STEP_ENV = {
        for step_id in SHARD_GUARD_VERIFICATION_STEP_IDS},
 }
 SHARD_GUARD_COMPLETE_EVENTS = "${{ github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}"
+SHARD_GUARD_REUSE_CONDITION = "needs.gate-plan.outputs.reused != 'true'"
+SHARD_GUARD_FINAL_CONDITION = "always() && " + SHARD_GUARD_REUSE_CONDITION
 SHARD_GUARD_MAP_EVENTS = "needs.gate-plan.outputs.complete == 'true'"
 SHARD_GUARD_MAP_STEP_NAMES = ("Enable dependency recording for complete runs", "Upload shard dependency map",
                               "Stage the complete case report with dependency evidence")
@@ -103,7 +105,7 @@ SHARD_GUARD_CONFIG_PATHS = {
     ("env", "CI_GATE_ARTIFACT_PREFIX"): "coverage",
     ("env", "CI_GATE_ARTIFACT_ROOT"): "coverage-artifacts",
     ("env", "CI_GATE_COVERAGE_INVENTORY"): "gate-coverage-manifest.json",
-    ("jobs", "gate-plan", "outputs"): {"shards": "${{ steps.plan.outputs.shards }}", "full": "${{ steps.plan.outputs.full }}", "gap": "${{ steps.plan.outputs.gap }}", "python-versions": "${{ steps.plan.outputs.python-versions }}", "complete": SHARD_GUARD_COMPLETE_EVENTS},
+    ("jobs", "gate-plan", "outputs"): {"shards": "${{ steps.plan.outputs.shards }}", "full": "${{ steps.plan.outputs.full }}", "gap": "${{ steps.plan.outputs.gap }}", "python-versions": "${{ steps.plan.outputs.python-versions }}", "complete": SHARD_GUARD_COMPLETE_EVENTS, "reused": "${{ steps.plan.outputs.reused }}", "reuse-run-id": "${{ steps.plan.outputs.reuse-run-id }}", "reuse-head-sha": "${{ steps.plan.outputs.reuse-head-sha }}"},
     ("jobs", "test", "needs"): "gate-plan",
     ("jobs", "tests-passed", "needs"): ["gate-plan", "test", "dependency-map", "pricing-check"],
 }
@@ -164,7 +166,7 @@ def verify_gate_shard_workflow_contract(workflow):
     assert "coverage" not in jobs
     for job_name in ("test", "tests-passed"):
         job = jobs[job_name]
-        assert set(SHARD_GUARD_EXECUTION_OVERRIDES).intersection(job) == ({"if"} if job_name == "tests-passed" else set())
+        assert set(SHARD_GUARD_EXECUTION_OVERRIDES).intersection(job) == {"if"}
         assert job.get("env", {}) == (SHARD_GUARD_TEST_JOB_ENV if job_name == "test" else {})
         for step in job["steps"]:
             conditional_map_step = job_name == "test" and step.get("name") in SHARD_GUARD_MAP_STEP_NAMES
@@ -227,13 +229,18 @@ def verify_gate_shard_workflow_contract(workflow):
                for line in plan_steps[SHARD_GUARD_ZERO]["run"].splitlines())
     plan_uploads = [step for step in jobs["gate-plan"]["steps"]
                     if step.get("uses", "").partition("@")[SHARD_GUARD_ZERO] == SHARD_GUARD_UPLOAD_ACTION]
-    assert len(plan_uploads) == SHARD_GUARD_ONE
+    assert len(plan_uploads) == SHARD_GUARD_ONE + SHARD_GUARD_ONE
+    assert plan_uploads[-SHARD_GUARD_ONE]["if"] == "steps.plan.outputs.reused == 'true'"
+    assert plan_uploads[-SHARD_GUARD_ONE]["with"] == {
+        "name": "test-dependencies-${{ github.sha }}",
+        "path": "${{ runner.temp }}/selection-plan/dependency-map.json", "if-no-files-found": "error"}
     assert "if" not in plan_uploads[SHARD_GUARD_ZERO]
     assert plan_uploads[SHARD_GUARD_ZERO]["with"] == {
         "name": "selection-plan", "path": "${{ runner.temp }}/selection-plan", "if-no-files-found": "error"}
     assert '--timings-output "$RUNNER_TEMP/selection-plan/timings.json"' in plan_steps[SHARD_GUARD_ZERO]["run"]
     aggregate = jobs["tests-passed"]
-    assert aggregate["if"] == "always()"
+    assert aggregate["if"] == SHARD_GUARD_FINAL_CONDITION
+    assert jobs["test"]["if"] == SHARD_GUARD_REUSE_CONDITION
     assert aggregate["needs"] == ["gate-plan", "test", "dependency-map", "pricing-check"]
     assert aggregate["steps"][-SHARD_GUARD_ONE]["env"] == SHARD_GUARD_VERDICT_STEP_ENV
     assert aggregate["steps"][-SHARD_GUARD_ONE]["run"] == ('test "$TEST_RESULT" = success\n'
@@ -281,7 +288,7 @@ def verify_gate_shard_workflow_contract(workflow):
         "path": "${{ runner.temp }}/dependency-map.json\n${{ runner.temp }}/${{ env.CI_GATE_REPORT_PREFIX }}-${{ matrix.shard-index }}.xml\n",
         "if-no-files-found": "error"}
     dependency_job = jobs["dependency-map"]
-    assert dependency_job["if"] == SHARD_GUARD_MAP_EVENTS
+    assert dependency_job["if"] == SHARD_GUARD_MAP_EVENTS + " && " + SHARD_GUARD_REUSE_CONDITION
     assert dependency_job["needs"] == ["gate-plan", "test"]
     dependency_steps = {step.get("name"): step for step in dependency_job["steps"]}
     assert dependency_steps["Download shard dependency maps"]["with"] == {

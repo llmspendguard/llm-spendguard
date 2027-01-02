@@ -42,12 +42,14 @@ def verify_readiness_gate_partition_workflow(workflow, configuration, manifest):
     pre_job = jobs[READINESS_COVERAGE_PRE_JOB]
     final_job = jobs[READINESS_COVERAGE_FINAL_JOB]
     evidence_job = jobs[READINESS_COVERAGE_EVIDENCE_JOB]
-    assert pre_job.get("needs") is None, "independent gates must start without waiting for evidence"
+    assert pre_job["needs"] == "gate-plan", "reuse is decided before readiness starts"
+    reuse_condition = "needs.gate-plan.outputs.reused != 'true'"
+    assert pre_job["if"] == evidence_job["if"] == reuse_condition
     assert evidence_job["needs"] == "gate-plan"
     assert pre_job["strategy"]["fail-fast"] == "false"
     assert pre_job["strategy"]["matrix"]["group"] == list(configuration["pre_evidence_groups"])
-    assert final_job["if"] == "always()"
-    assert set(final_job["needs"]) == {READINESS_COVERAGE_PRE_JOB, READINESS_COVERAGE_EVIDENCE_JOB}
+    assert final_job["if"] == "always() && " + reuse_condition
+    assert set(final_job["needs"]) == {"gate-plan", READINESS_COVERAGE_PRE_JOB, READINESS_COVERAGE_EVIDENCE_JOB}
     cache_reference = next(step for step in jobs["tests-passed"]["steps"]
                            if step.get("name") == "Cache resolved environment and tiktoken vocabulary")
     for readiness_job in (pre_job, final_job, evidence_job):
