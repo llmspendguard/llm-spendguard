@@ -6,6 +6,7 @@ from collections import Counter
 from contextlib import contextmanager
 import concurrent.futures
 import contextvars
+from functools import wraps
 import json
 import os
 from pathlib import Path
@@ -36,6 +37,9 @@ CHANGEOVER_FAILED_CALLS = 6
 CHANGEOVER_ANSWER_WRITE_S = 1.0
 CHANGEOVER_SOCKET_BUFFER_BYTES = 4096
 CHANGEOVER_FRAME_FRACTION = 2
+CHANGEOVER_SUPPORT_ENV = "SPENDGUARD_CHANGEOVER_DEFAULT_SUPPORT"
+CHANGEOVER_REVERSE_ENV = "SPENDGUARD_CHANGEOVER_REVERSE_ORDER"
+CHANGEOVER_OWNER_MODE_ENV = "SPENDGUARD_CHANGEOVER_SUPERVISED_OWNER"
 
 
 class ChangeoverStandinWorker:
@@ -76,6 +80,34 @@ class ChangeoverStandinWorker:
         return 0
 
 
+@contextmanager
+def changeover_caller_facade(supervised):
+    """Select ownership explicitly and clean even an accidentally acquired owner."""
+    served = []
+    pool = codex_daemon._CodexDaemonPool(lambda: ChangeoverStandinWorker(served), size=2)
+    caller = codex_daemon_broker._CodexDaemonBroker(pool)
+    caller._changeover_served = served
+    with patch.object(codex_broker_owner, "launchd_codex_broker_owner_supported", return_value=supervised), \
+            patch.object(codex_daemon, "_DAEMON", caller), \
+            patch.object(codex_daemon, "run_warm", caller.broker_run_warm), \
+            patch.object(codex_daemon, "read_rate_limits", caller.broker_read_rate_limits), \
+            patch.object(codex_daemon, "_reap_codex_orphans"):
+        try:
+            yield caller
+        finally:
+            caller.broker_shutdown()
+
+
+def changeover_ownership_case(*, supervised):
+    def changeover_decorate_ownership(test):
+        @wraps(test)
+        def changeover_run_owned_case():
+            with changeover_caller_facade(supervised):
+                return test()
+        return changeover_run_owned_case
+    return changeover_decorate_ownership
+
+
 def changeover_public_call(label):
     return codex_daemon.run_warm(label, timeout=CHANGEOVER_RENDEZVOUS_S,
                                  admission_timeout=CHANGEOVER_RENDEZVOUS_S,
@@ -83,7 +115,8 @@ def changeover_public_call(label):
 
 
 @contextmanager
-def changeover_real_owner(*, slow_start=None, shutdown_gate=None, start_helper=None, accept_gate=None):
+def changeover_real_owner(*, slow_start=None, shutdown_gate=None, start_helper=None, accept_gate=None,
+                          supervised=True):
     served = []
     workers = []
 
@@ -94,9 +127,11 @@ def changeover_real_owner(*, slow_start=None, shutdown_gate=None, start_helper=N
 
     pool = codex_daemon._CodexDaemonPool(changeover_worker_factory, size=2)
     owner = codex_daemon_broker._CodexDaemonBroker(
-        pool, owner_marker=_warm_owner_marker_env(codex_daemon_broker.CODEX_BROKER_OWNER_LANE))
+        pool, owner_marker=(_warm_owner_marker_env(codex_daemon_broker.CODEX_BROKER_OWNER_LANE)
+                            if supervised else {}))
     errors = []
     accepting = threading.Event()
+    bootstrapped = threading.Event()
     serve_connections = owner._serve_connections
 
     def changeover_observe_acceptance():
@@ -107,6 +142,11 @@ def changeover_real_owner(*, slow_start=None, shutdown_gate=None, start_helper=N
 
     def changeover_serve_owner():
         try:
+            if not supervised:
+                # The initial caller really acquires ownership through the public door.
+                with patch.object(codex_daemon, "run_warm", owner.broker_run_warm):
+                    assert changeover_public_call("owner-bootstrap").get("text") == "owner-bootstrap"
+                bootstrapped.set()
             owner.broker_owner_serve_forever()
         except SystemExit as error:
             if error.code not in (None, 0):
@@ -116,7 +156,8 @@ def changeover_real_owner(*, slow_start=None, shutdown_gate=None, start_helper=N
 
     thread = threading.Thread(target=changeover_serve_owner, daemon=True)
     owner._changeover_owner_thread = thread
-    with patch.object(codex_broker_owner, "ensure_codex_broker_owner_running",
+    with patch.object(codex_broker_owner, "launchd_codex_broker_owner_supported", return_value=supervised), \
+            patch.object(codex_broker_owner, "ensure_codex_broker_owner_running",
                       side_effect=start_helper or AssertionError("offline proof must not contact launchd")), \
             patch.object(codex_daemon, "_reap_codex_orphans"), \
             patch.object(owner, "_serve_connections", side_effect=changeover_observe_acceptance):
@@ -125,6 +166,8 @@ def changeover_real_owner(*, slow_start=None, shutdown_gate=None, start_helper=N
             assert workers[0].start_entered.wait(CHANGEOVER_RENDEZVOUS_S)
             if slow_start is None:
                 assert accepting.wait(CHANGEOVER_RENDEZVOUS_S)
+            if not supervised:
+                assert bootstrapped.wait(CHANGEOVER_RENDEZVOUS_S)
             yield owner, pool, workers, served
         finally:
             if slow_start is not None:
@@ -139,6 +182,7 @@ def changeover_real_owner(*, slow_start=None, shutdown_gate=None, start_helper=N
             assert not errors, errors
 
 
+@changeover_ownership_case(supervised=True)
 def test_changeover_serves_ready_worker_while_other_start_is_held():
     release = threading.Event()
     with changeover_real_owner(slow_start=release) as (_, _, workers, served):
@@ -178,10 +222,12 @@ def changeover_repair_during_execution(break_endpoint):
         assert Counter(served) == Counter((running_label, CHANGEOVER_PROMPT_PREFIX))
 
 
+@changeover_ownership_case(supervised=True)
 def test_changeover_recovers_removed_socket_without_dropping_call():
     changeover_repair_during_execution(lambda owner: codex_daemon_broker._socket_path().unlink())
 
 
+@changeover_ownership_case(supervised=True)
 def test_changeover_recovers_dead_accept_thread_without_dropping_call():
     def changeover_end_accept_thread(owner):
         thread = owner._serve_thread
@@ -242,18 +288,22 @@ def changeover_assert_failed_repair_drains(*, always=False, watch_error=False):
             assert served == [CHANGEOVER_PROMPT_PREFIX]
 
 
+@changeover_ownership_case(supervised=True)
 def test_changeover_thread_start_failure_once_releases_owner_after_answer():
     changeover_assert_failed_repair_drains()
 
 
+@changeover_ownership_case(supervised=True)
 def test_changeover_thread_start_failure_always_releases_owner_after_answer():
     changeover_assert_failed_repair_drains(always=True)
 
 
+@changeover_ownership_case(supervised=True)
 def test_changeover_watch_exception_releases_owner_after_answer():
     changeover_assert_failed_repair_drains(watch_error=True)
 
 
+@changeover_ownership_case(supervised=True)
 def test_changeover_legacy_saturation_wire_retries_before_admission():
     # Recorded v1 refusal: the older helper sends no admission_retryable field.
     refusal = {"version": 1, "result": {"reason": "dispatch_saturated",
@@ -280,6 +330,7 @@ def changeover_frozen_answer_request(peer, execution_id):
         "admitted_at": admitted, "execution_deadline": admitted + CHANGEOVER_RENDEZVOUS_S})
 
 
+@changeover_ownership_case(supervised=True)
 def test_changeover_unread_answer_expires_without_holding_other_answers_or_replacement():
     sent, returned, stopped = (threading.Event() for _ in range(3))
     original_run = ChangeoverStandinWorker.run_warm
@@ -339,6 +390,7 @@ def test_changeover_unread_answer_expires_without_holding_other_answers_or_repla
         execution_journal.terminalize_durable_execution(execution_id, "success")
 
 
+@changeover_ownership_case(supervised=True)
 def test_changeover_failed_worker_starts_keep_slots_and_later_serve():
     healthy = threading.Event()
     retry, retrying = threading.Event(), threading.Event()
@@ -388,6 +440,7 @@ def test_changeover_failed_worker_starts_keep_slots_and_later_serve():
             retry.set()
 
 
+@changeover_ownership_case(supervised=True)
 def test_changeover_waits_on_held_owner_lock_then_serves_once():
     """All callers really connect during teardown, before the successor exists."""
     release = threading.Event()
@@ -432,6 +485,7 @@ def test_changeover_waits_on_held_owner_lock_then_serves_once():
                 assert max(Counter(served).values()) == 1
 
 
+@changeover_ownership_case(supervised=True)
 def test_changeover_ends_only_recorded_child_when_worker_teardown_is_stuck():
     """An unpublished handshake child and an unrelated identical program stay distinguishable."""
     children = [subprocess.Popen([sys.executable, "-c", CHANGEOVER_STUCK_CHILD_PROGRAM],
@@ -460,6 +514,7 @@ def test_changeover_ends_only_recorded_child_when_worker_teardown_is_stuck():
             child.wait()
 
 
+@changeover_ownership_case(supervised=True)
 def test_changeover_full_backlog_and_held_warming_recover_without_resubmission():
     warming = threading.Event()
     acceptance = threading.Event()
@@ -505,6 +560,7 @@ def test_changeover_full_backlog_and_held_warming_recover_without_resubmission()
             filler.close()
 
 
+@changeover_ownership_case(supervised=True)
 def test_changeover_shutdown_preserves_successor_socket_identity():
     with changeover_real_owner() as (owner, _, _, _):
         owner._stopping.set()
@@ -521,6 +577,7 @@ def test_changeover_shutdown_preserves_successor_socket_identity():
             path.unlink(missing_ok=True)
 
 
+@changeover_ownership_case(supervised=True)
 def test_changeover_stop_interrupts_unanswered_health_handshake():
     acceptance = threading.Event()
     attempted = threading.Event()
@@ -548,6 +605,7 @@ def test_changeover_stop_interrupts_unanswered_health_handshake():
                 acceptance.set()
 
 
+@changeover_ownership_case(supervised=True)
 def test_changeover_stop_interrupts_held_supervisor_startup():
     entered = threading.Event()
     release = threading.Event()
@@ -571,6 +629,7 @@ def test_changeover_stop_interrupts_held_supervisor_startup():
                 release.set()
 
 
+@changeover_ownership_case(supervised=True)
 def test_changeover_attaches_while_supervisor_startup_is_held():
     entered = threading.Event()
     release_startup = threading.Event()
@@ -594,6 +653,7 @@ def test_changeover_attaches_while_supervisor_startup_is_held():
             release_startup.set()
 
 
+@changeover_ownership_case(supervised=True)
 def test_changeover_health_read_expires_on_original_attach_clock():
     acceptance = threading.Event()
     reading = threading.Event()
@@ -627,6 +687,7 @@ def test_changeover_health_read_expires_on_original_attach_clock():
             acceptance.set()
 
 
+@changeover_ownership_case(supervised=True)
 def test_changeover_cancel_interrupts_unanswered_health_handshake():
     from spendguard.store.spend_search.ledger_read import LedgerRequestAbandoned, ledger_request_scope
 
@@ -661,6 +722,7 @@ def test_changeover_cancel_interrupts_unanswered_health_handshake():
                 acceptance.set()
 
 
+@changeover_ownership_case(supervised=True)
 def test_changeover_cancel_interrupts_refused_admission_before_handover():
     from spendguard.store.spend_search.ledger_read import LedgerRequestAbandoned, ledger_request_scope
 
@@ -701,6 +763,10 @@ def changeover_child_owner_main():
     execute.set()
     version_changed = threading.Event()
     teardown_release = threading.Event()
+    owner_exit_release = threading.Event()
+    supervised = os.environ[CHANGEOVER_OWNER_MODE_ENV] == "True"
+    if not supervised:
+        teardown_release.set()
 
     def changeover_child_emit(kind, **fields):
         with output_lock:
@@ -708,6 +774,13 @@ def changeover_child_owner_main():
 
     original_run = ChangeoverStandinWorker.run_warm
     original_shutdown = ChangeoverStandinWorker.shutdown
+    original_drain = codex_daemon_broker._CodexDaemonBroker._broker_drain_handlers
+
+    def changeover_child_hold_drained_owner(broker, owned):
+        original_drain(broker, owned)
+        if not supervised and version_changed.is_set():
+            changeover_child_emit("owner-drained")
+            assert owner_exit_release.wait(CHANGEOVER_RENDEZVOUS_S)
 
     def changeover_declared_version_decision():
         return {"should_respawn": version_changed.is_set(), "running_identity": "previous-source",
@@ -728,8 +801,10 @@ def changeover_child_owner_main():
 
     with patch.object(ChangeoverStandinWorker, "run_warm", changeover_child_execute), \
             patch.object(ChangeoverStandinWorker, "shutdown", changeover_child_stop_worker), \
+            patch.object(codex_daemon_broker._CodexDaemonBroker, "_broker_drain_handlers",
+                         changeover_child_hold_drained_owner), \
             patch.object(release, "current_respawn_decision", side_effect=changeover_declared_version_decision), \
-            changeover_real_owner() as (owner, _, _, _):
+            changeover_real_owner(supervised=os.environ[CHANGEOVER_OWNER_MODE_ENV] == "True") as (owner, _, _, _):
         def changeover_child_commands():
             for line in sys.stdin:
                 command = json.loads(line)
@@ -743,6 +818,8 @@ def changeover_child_owner_main():
                     changeover_child_emit("draining")
                 elif command == "release-teardown":
                     teardown_release.set()
+                elif command == "release-owner":
+                    owner_exit_release.set()
                 else:
                     raise AssertionError(command)
 
@@ -753,17 +830,24 @@ def changeover_child_owner_main():
 
 
 class ChangeoverChildOwner:
-    def __init__(self, source_tree):
+    def __init__(self, source_tree, *, supervised=True):
         environment = dict(os.environ)
+        environment[CHANGEOVER_OWNER_MODE_ENV] = str(supervised)
         environment["PYTHONPATH"] = str(source_tree / "src")
         self.events = []
         self.output = []
         self.condition = threading.Condition()
+        self.expected_returncode = 0
         self.process = subprocess.Popen([sys.executable, __file__, "--changeover-owner"],
                                         env=environment, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                         stderr=subprocess.PIPE, text=True)
         threading.Thread(target=self.changeover_read_events, daemon=True).start()
-        self.changeover_wait_event("ready")
+        try:
+            self.changeover_wait_event("ready")
+        except BaseException:
+            self.process.kill()
+            self.process.wait()
+            raise
 
     def changeover_read_events(self):
         for line in self.process.stdout:
@@ -788,6 +872,7 @@ class ChangeoverChildOwner:
         if self.process.poll() is None:
             self.changeover_send_command("release")
             self.changeover_send_command("release-teardown")
+            self.changeover_send_command("release-owner")
             self.changeover_send_command("drain")
             try:
                 self.process.wait(CHANGEOVER_RENDEZVOUS_S)
@@ -795,11 +880,13 @@ class ChangeoverChildOwner:
                 self.process.kill()
                 self.process.wait()
         diagnostics = self.process.stderr.read()
-        assert self.process.returncode == 0, (self.events, self.output, diagnostics)
+        assert self.process.returncode == self.expected_returncode, (
+            self.process.returncode, self.expected_returncode, self.events, self.output, diagnostics)
 
 
 def changeover_time_serving_call(tree, label):
     environment = dict(os.environ, PYTHONPATH=str(tree / "src"))
+    environment[CHANGEOVER_OWNER_MODE_ENV] = "True"
     call = subprocess.run([sys.executable, __file__, "--changeover-timed-call", label],
                           env=environment, capture_output=True, text=True,
                           timeout=CHANGEOVER_RENDEZVOUS_S)
@@ -870,6 +957,7 @@ def changeover_prove_one_replacement(current, previous, run):
             assert ready.is_set()
         after = changeover_time_serving_call(current, f"healthy-after-{run}")
         environment = dict(os.environ, PYTHONPATH=str(previous / "src"))
+        environment[CHANGEOVER_OWNER_MODE_ENV] = "True"
         legacy = subprocess.run([sys.executable, __file__, "--changeover-call"], env=environment,
                                 capture_output=True, text=True, timeout=CHANGEOVER_RENDEZVOUS_S)
         assert legacy.returncode == 0, legacy.stderr
@@ -890,6 +978,7 @@ def changeover_prove_one_replacement(current, previous, run):
             child.changeover_stop_child()
 
 
+@changeover_ownership_case(supervised=True)
 def test_changeover_fifty_callers_cross_real_version_replacement_once():
     current = Path(__file__).resolve().parents[1]
     previous = Path(os.environ.get(CHANGEOVER_PREVIOUS_TREE_ENV, current))
@@ -901,7 +990,84 @@ def test_changeover_fifty_callers_cross_real_version_replacement_once():
         Path(output).write_text(json.dumps(samples, indent=2) + "\n")
 
 
+def changeover_prove_caller_owned_replacement(*, kill_after_answers):
+    """Unsupervised: a real first caller owns each generation, never launchd."""
+    current = Path(__file__).resolve().parents[1]
+    old = ChangeoverChildOwner(current, supervised=False)
+    caller = codex_daemon._DAEMON
+    observed = threading.Condition()
+    attempted = set()
+    labels = {f"{CHANGEOVER_PROMPT_PREFIX}-unsupervised-{index}" for index in range(CHANGEOVER_CALLERS)}
+    original = codex_daemon_broker._CodexDaemonBroker._call_owner
+
+    def changeover_observe_unsupervised_wait(broker, kwargs, *args, **options):
+        if kwargs.get("prompt") in labels:
+            with observed:
+                attempted.add(kwargs["prompt"])
+                observed.notify_all()
+        return original(broker, kwargs, *args, **options)
+
+    try:
+        old.changeover_send_command("hold")
+        old.changeover_wait_event("held")
+        with concurrent.futures.ThreadPoolExecutor(CHANGEOVER_CALLERS) as executor, \
+                patch.object(codex_daemon_broker._CodexDaemonBroker, "_call_owner",
+                             changeover_observe_unsupervised_wait), \
+                patch.object(codex_broker_owner, "ensure_codex_broker_owner_running",
+                             return_value=False):
+            running_labels = {f"unsupervised-running-{index}" for index in range(2)}
+            running = [executor.submit(changeover_public_call, label) for label in running_labels]
+            old.changeover_wait_event("executed", len(running_labels) + 1)
+            old.changeover_send_command("drain")
+            old.changeover_wait_event("draining")
+            old.changeover_send_command("release")
+            assert Counter(future.result(CHANGEOVER_RENDEZVOUS_S).get("text")
+                           for future in running) == Counter(running_labels)
+            old.changeover_wait_event("owner-drained")
+            waiting = [executor.submit(changeover_public_call, label) for label in labels]
+            try:
+                with observed:
+                    assert observed.wait_for(lambda: attempted == labels, CHANGEOVER_RENDEZVOUS_S)
+                assert not any(future.done() for future in waiting)
+                if kill_after_answers:
+                    old.expected_returncode = -signal.SIGKILL
+                    old.process.kill()
+                else:
+                    old.changeover_send_command("release-owner")
+                assert old.process.wait(CHANGEOVER_RENDEZVOUS_S) == (
+                    -signal.SIGKILL if kill_after_answers else 0)
+                results = [future.result(CHANGEOVER_RENDEZVOUS_S) for future in waiting]
+                assert Counter(result.get("text") for result in results) == Counter(labels), results
+                assert Counter(caller._changeover_served) == Counter(labels)
+                assert Counter(event["prompt"] for event in old.events if event.get("event") == "executed") == (
+                    Counter(running_labels | {"owner-bootstrap"}))
+                assert caller._owner_pid == os.getpid()
+                assert caller._serve_thread.is_alive()
+                assert caller._broker_owner_lock_available() is False
+                assert codex_daemon_broker._broker_socket_identity(codex_daemon_broker._socket_path()) == (
+                    caller._socket_identity)
+            finally:
+                old.changeover_stop_child()
+    finally:
+        old.changeover_stop_child()
+
+
+@changeover_ownership_case(supervised=False)
+def test_changeover_first_caller_replaces_orderly_owner_for_fifty_waiters():
+    changeover_prove_caller_owned_replacement(kill_after_answers=False)
+
+
+@changeover_ownership_case(supervised=False)
+def test_changeover_first_caller_replaces_killed_owner_after_running_answers():
+    changeover_prove_caller_owned_replacement(kill_after_answers=True)
+
+
 if __name__ == "__main__":
+    changeover_default_support = os.environ.get(CHANGEOVER_SUPPORT_ENV, "True") == "True"
+    if any(option in sys.argv for option in ("--changeover-owner", "--changeover-call", "--changeover-timed-call")):
+        changeover_default_support = os.environ[CHANGEOVER_OWNER_MODE_ENV] == "True"
+    patch.object(codex_broker_owner, "launchd_codex_broker_owner_supported",
+                 return_value=changeover_default_support).start()
     if "--changeover-owner" in sys.argv:
         changeover_child_owner_main()
         raise SystemExit(0)
@@ -914,7 +1080,7 @@ if __name__ == "__main__":
         print(json.dumps({"result": result, "elapsed_s": time.monotonic() - began}), flush=True)
         raise SystemExit(0)
     changeover_failures = []
-    for changeover_test in (
+    changeover_cases = (
         test_changeover_serves_ready_worker_while_other_start_is_held,
         test_changeover_recovers_removed_socket_without_dropping_call,
         test_changeover_recovers_dead_accept_thread_without_dropping_call,
@@ -935,7 +1101,12 @@ if __name__ == "__main__":
         test_changeover_cancel_interrupts_unanswered_health_handshake,
         test_changeover_cancel_interrupts_refused_admission_before_handover,
         test_changeover_fifty_callers_cross_real_version_replacement_once,
-    ):
+        test_changeover_first_caller_replaces_orderly_owner_for_fifty_waiters,
+        test_changeover_first_caller_replaces_killed_owner_after_running_answers,
+    )
+    if os.environ.get(CHANGEOVER_REVERSE_ENV) == "True":
+        changeover_cases = tuple(reversed(changeover_cases))
+    for changeover_test in changeover_cases:
         try:
             changeover_test()
             print(f"PASS {changeover_test.__name__}", flush=True)

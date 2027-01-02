@@ -94,7 +94,7 @@ class CodexAdmissionBoundsGuards(unittest.TestCase):
         local = Mock()
         broker = codex_daemon_broker._CodexDaemonBroker(local)
         now = [time.monotonic()]
-        def advance_unreachable_broker_pause(pause):
+        def advance_unreachable_broker_pause(pause, deadline):
             now[0] += pause
         with patch.object(broker, "_become_owner_if_available", return_value=False), \
                 patch.object(broker, "_call_owner", return_value=None), \
@@ -121,7 +121,7 @@ class CodexAdmissionBoundsGuards(unittest.TestCase):
         pauses = []
         started = time.monotonic()
 
-        def advance_missing_broker_pause(pause):
+        def advance_missing_broker_pause(pause, deadline):
             pauses.append(pause)
             now[0] += pause
 
@@ -208,7 +208,7 @@ class CodexAdmissionBoundsGuards(unittest.TestCase):
             launch_attempted.set()
             raise subprocess.TimeoutExpired(args, timeout)
 
-        def advance_owner_start_admission(pause):
+        def advance_owner_start_admission(pause, deadline):
             self.assertTrue(launch_attempted.wait(ADMISSION_TEST_WAIT_S))
             now[0] += pause
 
@@ -241,7 +241,7 @@ class CodexAdmissionBoundsGuards(unittest.TestCase):
         connection.connect.side_effect = ConnectionResetError()
         with patch.object(codex_daemon_broker.socket, "socket", return_value=connection), \
                 patch.object(codex_daemon_broker, "_CONNECT_ATTEMPT_CAP", ADMISSION_TEST_BROKER_ATTEMPT_CAP), \
-                patch.object(broker, "_broker_pause_attach", side_effect=delays.append, create=True), \
+                patch.object(broker, "_broker_pause_attach", side_effect=lambda pause, deadline: delays.append(pause), create=True), \
                 patch.object(codex_daemon_broker, "time",
                              private_module_time(codex_daemon_broker, sleep=delays.append)):
             self.assertIsNone(broker._call_owner({}))

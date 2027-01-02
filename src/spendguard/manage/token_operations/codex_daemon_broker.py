@@ -162,7 +162,8 @@ def _receive_broker_admission_request(connection, read_timeout):
 
 def _negotiate_broker_admission(connection, deadline=None):
     try:
-        _send_frame(connection, {"version": _PROTOCOL_VERSION, "method": _ADMISSION_HANDSHAKE_METHOD, "kwargs": {}})
+        _send_frame(connection, {"version": _PROTOCOL_VERSION, "method": _ADMISSION_HANDSHAKE_METHOD, "kwargs": {}},
+                    deadline)
     except BrokenPipeError:
         # A saturated owner can send its refusal and close before this write.
         pass
@@ -469,7 +470,7 @@ def _broker_write_payload(connection, payload, deadline):
         connection.sendall(payload)
         return
     if deadline is None:
-        deadline = time.monotonic() + connection.gettimeout()
+        raise ValueError("cancellable broker write requires its admission deadline")
     remaining = memoryview(payload)
     while remaining:
         live_check()
@@ -840,7 +841,7 @@ class _CodexDaemonBroker:
                     if admission_deadline is not None or send_kwargs.get("admission_timeout") is not None:
                         connection.settimeout(max(0.0, admission_deadline - time.monotonic()))
                         handshake = _negotiate_broker_admission(
-                            connection, min(connect_deadline, time.monotonic() + _ATTACH_TIMEOUT_S))
+                            connection, connect_deadline)
                         if isinstance(handshake.get("result"), dict):
                             return _broker_handshake_refusal(handshake)
                         if handshake.get("version") != _PROTOCOL_VERSION:
@@ -863,6 +864,7 @@ class _CodexDaemonBroker:
                         request["two_phase_admission"] = True
                         if task_deadlines is not None:
                             request["task_deadlines"] = task_deadlines.admission_deadline
+                    write_deadline = connect_deadline
                     try:
                         if admission_deadline is not None:
                             remaining = admission_deadline - time.monotonic()
@@ -887,7 +889,7 @@ class _CodexDaemonBroker:
                             connection.settimeout(write_deadline - time.monotonic())
                         if admission_deadline is None:
                             connection.settimeout(_broker_response_timeout(kwargs, self._local))
-                        _send_frame(connection, request)
+                        _send_frame(connection, request, write_deadline)
                         if not two_phase:
                             connection.settimeout(_broker_response_timeout(kwargs, self._local))
                         response = _receive_frame(connection, admission_deadline if two_phase else
@@ -919,7 +921,7 @@ class _CodexDaemonBroker:
                             execution_deadline = task_deadlines.execution_deadline if admitted else admission_deadline
                             if execution_deadline is not None:
                                 connection.settimeout(max(0.0, execution_deadline - time.monotonic()))
-                            _send_frame(connection, reply)
+                            _send_frame(connection, reply, execution_deadline)
                             response = _receive_frame(connection, execution_deadline)
                         elif response.get("admitted"):
                             response = _receive_frame(connection, task_deadlines.execution_deadline
@@ -947,7 +949,7 @@ class _CodexDaemonBroker:
                 if isinstance(exc, _BrokerOwnerAbsent) or remaining <= 0 or attempt + 1 >= attempt_cap:
                     return None
                 self._broker_pause_attach(min(_CONNECT_BACKOFF_INITIAL_S * _CONNECT_BACKOFF_MULTIPLIER ** attempt,
-                                              remaining))
+                                              remaining), deadline)
             except Exception as exc:
                 _close_broker_client_connection(connection)
                 from .execution_journal import DurableExecutionPersistenceError
@@ -1039,12 +1041,13 @@ class _CodexDaemonBroker:
         if request_reads is not None:
             request_reads.require_ledger_request_live()
 
-    def _broker_pause_attach(self, pause):
-        pause_end = time.monotonic() + pause
-        while time.monotonic() < pause_end:
+    def _broker_pause_attach(self, pause, deadline):
+        remaining = min(pause, deadline - time.monotonic())
+        while remaining > 0:
             self._broker_require_attach_live()
-            self._stopping.wait(min(config.LEDGER_REQUEST_DISCONNECT_POLL_S,
-                                    max(0.0, pause_end - time.monotonic())))
+            started = time.monotonic()
+            self._stopping.wait(min(config.LEDGER_REQUEST_DISCONNECT_POLL_S, remaining))
+            remaining = min(remaining - (time.monotonic() - started), deadline - time.monotonic())
         self._broker_require_attach_live()
 
     def _broker_start_unowned_helper(self, deadline):
@@ -1076,7 +1079,7 @@ class _CodexDaemonBroker:
     def _broker_launch_declared_owner(self, deadline, finished, state):
         from .codex_broker_owner import CodexBrokerOwnerNotInstalled, ensure_codex_broker_owner_running
         try:
-            ensure_codex_broker_owner_running(deadline=min(deadline, time.monotonic() + _OWNER_START_TIMEOUT_S))
+            ensure_codex_broker_owner_running(deadline=deadline)
         except CodexBrokerOwnerNotInstalled as exc:
             state["failure"] = {"error": str(exc)}
         finally:
@@ -1086,9 +1089,23 @@ class _CodexDaemonBroker:
         self._broker_require_attach_live()
         token = _BROKER_ATTACH_LIVE_CHECK.set(self._broker_require_attach_live)
         try:
-            return self._call_owner(kwargs, method=method, attempt_cap=1, deadline=deadline, **callback_args)
+            return self._broker_exchange_after_owner_change(kwargs, method, deadline, callback_args)
         finally:
             _BROKER_ATTACH_LIVE_CHECK.reset(token)
+
+    def _broker_exchange_after_owner_change(self, kwargs, method, deadline, callback_args):
+        # On platforms without a supervisor, any waiting caller can inherit the
+        # real owner lock after its predecessor exits. Preserve this call's clock.
+        result = self._call_owner(kwargs, method=method, attempt_cap=1, deadline=deadline, **callback_args)
+        if result is not None:
+            return result
+        self._broker_require_attach_live()
+        if not self._become_owner_if_available():
+            return None
+        local_methods = {"run_warm": self.broker_run_warm,
+                         "read_rate_limits": self.broker_read_rate_limits,
+                         "pool_lifecycle_status": self.broker_pool_lifecycle_status}
+        return local_methods[method](**kwargs, **callback_args)
 
     def _attach_or_start_broker(self, kwargs, *, method="run_warm", admission_callback=None, task_deadlines=None):
         deadline = (task_deadlines.admission_deadline if task_deadlines is not None
@@ -1111,7 +1128,7 @@ class _CodexDaemonBroker:
                 if failure is not None:
                     return failure
                 self._broker_pause_attach(min(deadline - time.monotonic(), backoff * random.uniform(
-                    _BROKER_BACKOFF_JITTER_FLOOR, _BROKER_BACKOFF_JITTER_CEILING)))
+                    _BROKER_BACKOFF_JITTER_FLOOR, _BROKER_BACKOFF_JITTER_CEILING)), deadline)
                 backoff = min(_MISSING_SOCKET_CACHE_TTL_S, backoff * _CONNECT_BACKOFF_MULTIPLIER)
         except InterruptedError as exc:
             return {"error": str(exc)}
