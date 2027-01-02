@@ -225,7 +225,7 @@ def _classify(r, want_text=True):
         #     oversized prompt or a bad key changes nothing, so it must NOT ride the transport retry loop and burn
         #     the deadline (measured: Moonshot rejects a >~16k-char prompt with a 400, every time).
         # An unknown/absent status stays TRANSPORT_ERROR (a reset / other 5xx) — deliberately conservative.
-        if r.get("in_tok") or r.get("out_tok") or r.get("text"):
+        if r.get("_usage_recorded") or r.get("in_tok") or r.get("out_tok") or r.get("text"):
             return PAYLOAD_REJECTED, r.get("finish_reason")
         st = r.get("status_code")
         if st in (429, 529):
@@ -923,6 +923,11 @@ def resolve_request_successor(provider, requested, result, *, lane=None, reasoni
         result["error"] = f"{requested} is a {declared_kind or mode} model and cannot answer a chat prompt"
         return requested
     if validate_kind_only:
+        return requested
+    from ...manage.admission.admission_accessors import resolve_provider_error_usage as provider_error_usage
+    charged = (rejected.get("_usage_recorded") if isinstance(rejected, dict)
+               else provider_error_usage(rejected) is not None)
+    if charged:
         return requested
     typed_rejection = is_model_not_found_result(rejected)
     if typed_rejection:

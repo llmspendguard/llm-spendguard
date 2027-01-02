@@ -2,7 +2,8 @@
 from _pytest_fixture_bridge import align_test_startup_home
 align_test_startup_home(prefix="sg-completed-estimates-")
 import spendguard
-import contextlib, json, os, socket, subprocess, sys
+import contextlib, datetime, json, os, socket, subprocess, sys
+from types import SimpleNamespace
 from unittest.mock import patch
 import httpx, openai
 from spendguard.generate.execution import adapters, vendor_call
@@ -14,10 +15,12 @@ from spendguard.manage.admission import gate
 from spendguard.manage.admission import budget, budget_unpriced
 
 
-def completed_estimate_budget_scope(scope):
+def completed_estimate_budget_scope(scope, *, locked=False):
     MODEL = os.environ.get('PROOF_MODEL', 'gpt-6-luna')
     PROMPT = os.environ.get('PROOF_PROMPT', 'offline unknown-price cap settlement proof')
     INTENT = ('spendguard:' if scope == 'meta' else '') + 'offline-money-' + scope
+    if locked:
+        INTENT += ':locked'
     if scope == 'intent-family':
         INTENT += ':phase'
     REPEATS = int(os.environ.get('PROOF_REPEATS', '3'))
@@ -32,6 +35,13 @@ def completed_estimate_budget_scope(scope):
             budget.meta_spent_today() if scope == 'meta' else (
                 budget.spent_today() if scope.endswith('daily') else 0)))
     scoped_caps=contextlib.ExitStack()
+    if locked:
+        class CompletedEstimateHistoricalClock(datetime.datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return cls(2020, 1, 1, tzinfo=datetime.timezone.utc)
+        scoped_caps.enter_context(patch.object(budget, 'datetime', SimpleNamespace(
+            datetime=CompletedEstimateHistoricalClock, timezone=datetime.timezone)))
     sent=[]
     prechecks=[]
     reported_usage={}
@@ -101,9 +111,26 @@ def completed_estimate_budget_scope(scope):
             'import sys; from spendguard.store.call_corpus.calls import intent_spend; print(intent_spend(sys.argv[1]))',
             INTENT], check=True, capture_output=True, text=True)
         assert abs(float(restored.stdout.strip()) - observed_usage_estimates[0]) < 1e-9, restored.stdout
+    ledger = budget._ledger()
+    if locked:
+        ledger.lock_period(reopened.get(rows[0][0])['period'], actor='offline-proof')
     plan = budget_unpriced.reprice_unpriced(MODEL, apply=True)
     assert plan and all(row['method'] != 'skip' for row in plan), plan
     revised = budget._ledger().get(rows[0][0])
+    if locked:
+        computed = float(ledger.budget_effective_event_amount(rows[0][0]))
+        budget_unpriced.reprice_unpriced(MODEL, apply=True)
+        assert float(ledger.budget_effective_event_amount(rows[0][0])) == computed
+        billed = computed / CAP_MULTIPLIER
+        ledger.adjust(rows[0][0], {'realtime_usd': str(billed), 'cost_basis': 'billed'},
+                      actor='offline-proof', reason='provider bill replaces computed price')
+        assert abs(float(ledger.budget_effective_event_amount(rows[0][0])) - billed) < 1e-9
+        assert abs(calls.intent_spend(INTENT) - billed) < 1e-9
+        assert abs(recorder.realtime_spend_total() - baseline - billed) < 1e-9
+        assert float(SpendLedger().budget_effective_event_amount(rows[0][0])) == float(ledger.budget_effective_event_amount(rows[0][0]))
+        budget_unpriced.reprice_unpriced(MODEL, apply=True)
+        assert abs(float(ledger.budget_effective_event_amount(rows[0][0])) - billed) < 1e-9
+        return
     if scope == 'process':
         assert abs(recorder.realtime_spend_total() - baseline - float(revised['realtime_usd'])) < 1e-9
     money_column = 'realtime_usd'
@@ -157,6 +184,10 @@ def test_finished_price_estimate_counts_for_intent_family():
     completed_estimate_budget_scope('intent-family')
 
 
+def test_locked_repricing_then_bill_replaces_effective_finished_amount():
+    completed_estimate_budget_scope('process', locked=True)
+
+
 if __name__ == "__main__":
     gate.install(register_interpreter=False)
     spendguard.require()
@@ -170,3 +201,4 @@ if __name__ == "__main__":
     test_finished_price_estimate_counts_for_scoped_intent()
     test_finished_price_estimate_counts_for_scoped_phases()
     test_finished_price_estimate_counts_for_intent_family()
+    test_locked_repricing_then_bill_replaces_effective_finished_amount()

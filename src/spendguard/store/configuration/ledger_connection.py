@@ -896,7 +896,9 @@ def with_ledger_read_lease(pool_key, schema_fn, *, path_provider=None):
 def fresh_ledger_conn(ensure_schema, path=None, *, sqlite_busy_timeout_ms=None):
     """A FRESH, closeable connection to the ledger — for occasional EXTERNAL/one-off use (a test's manual setup, a CLI
     inspection) opened `with contextlib.closing(...)` and CLOSED. Deliberately NOT the pooled connection, so closing it
-    can never corrupt the pool. `path` selects the file (default: the shared ledger, db_path())."""
+    can never corrupt the pool. `path` selects the file (default: the shared ledger, db_path()).
+    Validate the selected home before creating its parent directory. A first observation in a new home
+    must be able to open this connection before any writer or pooled connection has initialized the ledger."""
     path = path or db_path()
     require_ledger_home_alignment(path)
     Path(path).expanduser().resolve().parent.mkdir(parents=True, exist_ok=True)

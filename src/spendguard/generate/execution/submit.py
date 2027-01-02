@@ -484,8 +484,14 @@ def guarded_submit(jsonl_path, model, cap_dollars, batch=True, avg_out_tokens=No
                    expected_cost=None, submit=True, request_cap=25000,
                    overrun_tolerance=DEFAULT_OVERRUN_TOLERANCE, endpoint="/v1/chat/completions", intent=None,
                    metadata=None, preflight=True, force=False, *, deadline_at: float | None = None,
-                   _rejected_request=None):
-    """Resolve every prebuilt request before estimating, gating, and submitting it."""
+                   _rejected_request=None, substitution_notices=()):
+    """Resolve every prebuilt request before estimating, gating, and submitting it.
+
+    Wrapper doors may already have resolved a requested name. Their notices join
+    those discovered in JSONL here; absent notices are discarded at this boundary.
+    The durable batch audit owns the combined facts, so collection after a restart
+    reports the original request as well as the model actually submitted.
+    """
     import tempfile
     from spendguard.store.call_corpus import call_corpus_accessors
 
@@ -515,7 +521,10 @@ def guarded_submit(jsonl_path, model, cap_dollars, batch=True, avg_out_tokens=No
                     changed = True
                 target.write(json.dumps(row) + "\n")
         resolved_model, _ = resolutions.get(model, (model, None))
-        notices = [notice for _, notice in resolutions.values() if notice]
+        notices = list(filter(None, substitution_notices))
+        for _, notice in resolutions.values():
+            if notice and notice not in notices:
+                notices.append(notice)
         previous = dict(call_corpus_accessors.resolve_calls_current())
         if notices:
             snapshot = dict(previous.get("routing_snapshot") or {})
@@ -810,7 +819,8 @@ def submit_chat_tasks(tasks, model, *, system=None, schema=None, reasoning="mini
                                              reasoning=reasoning, schema=schema)
         bid = guarded_submit(req_path, model, cap_dollars, batch=True, submit=submit,
                              endpoint="/v1/chat/completions", intent=intent, metadata=metadata,
-                             preflight=preflight, force=force, avg_out_tokens=avg_out_tokens)   # a caller's MEASURED per-request output
+                             preflight=preflight, force=force, avg_out_tokens=avg_out_tokens,
+                             substitution_notices=(substitution_notice,))
         result = {**base, "batch_id": bid, "jsonl": req_path, "requests": n}
         if substitution_notice:
             result["substitution_notice"] = substitution_notice

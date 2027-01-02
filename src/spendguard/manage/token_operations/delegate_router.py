@@ -938,6 +938,9 @@ def delegate_cli(argv=None):
     result, classification = _execute_delegate_cli_request(args, files)
     classification = result.get("classification") or classification
     estimate = result.get("estimate") or {}
+    if args.json:
+        print(json.dumps(result, indent=2, sort_keys=True))
+        return 0 if result["status"] in ("estimate", "executed", "running") else 2
     _print_delegate_execution_identity(result, estimate, release_warning, diagnostic_stream)
     if result["status"] != "executed":
         print(f"classification: {classification.get('kind', 'error')}"

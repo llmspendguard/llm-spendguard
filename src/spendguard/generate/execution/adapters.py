@@ -241,7 +241,8 @@ def _adapter_provider_already_admitted():
 
 def _adapter_healing_refused_after_admission(error):
     from spendguard.manage.admission.billed_ceiling_scope import acceptance_single_send_active
-    if acceptance_single_send_active():
+    from ...manage.admission.admission_accessors import resolve_provider_error_usage as provider_error_usage
+    if acceptance_single_send_active() or provider_error_usage(error) is not None:
         return True
     return (_adapter_provider_already_admitted()
             and (getattr(error, "status_code", None) == HTTPStatus.TOO_MANY_REQUESTS
@@ -783,7 +784,8 @@ def _raised_call_result():
 def _adapter_error_allows_base_fallback(result):
     """Only transport/provider failures may trigger another paid model call."""
     return (isinstance(result, dict) and result.get("error") and not result.get("truncated")
-            and not result.get("schema_violation") and result.get("status_code") not in (429, 529))
+            and not result.get("schema_violation") and not result.get("_usage_recorded")
+            and result.get("status_code") not in (429, 529))
 
 
 @_returns_callresult
@@ -1368,7 +1370,7 @@ def call(model, prompt, max_tokens=None, system=None, reasoning=None, schema=Non
             # outcome here (same forensic path as the tail of this function) and return it as the failure it is.
             if _routed_result.get("text") and not _routed_result.get("error"):
                 return _routed_result                    # genuine success → home
-            if not _no_guard and not _probe and _routed_result.get("error"):
+            if not _no_guard and not _probe and _routed_result.get("error") and not _routed_result.get("_usage_recorded"):
                 try:
                     from ... import vendor_call as _vcr
                     from spendguard.store.call_corpus import call_corpus_accessors as _call_corpus_accessors
@@ -1547,7 +1549,7 @@ def call(model, prompt, max_tokens=None, system=None, reasoning=None, schema=Non
     _already_admitted = ((_queue_clock is not None and _queue_clock.admitted_at(_qrid) is not None)
                          or _adapter_provider_already_admitted())
     if (not _already_admitted and isinstance(r, dict) and r.get("status_code") in (429, 529)
-            and not _no_guard and not _probe and not dispatch.holding()):
+            and not r.get("_usage_recorded") and not _no_guard and not _probe and not dispatch.holding()):
         from ... import config as _cfgm
         _ct = _conn_tries if _conn_tries is not None else int(_cfgm._cfg_get("dispatch", "conn_retry_max", 8))
         if _ct > 0 and (not timeout_s or (time.monotonic() - _t_conn0) < float(timeout_s)):
@@ -1655,7 +1657,7 @@ def call(model, prompt, max_tokens=None, system=None, reasoning=None, schema=Non
         # failure recorded HERE is captured no matter the path. Reuses vendor_call._classify — ONE outcome vocabulary,
         # never a second taxonomy that could drift. OUTER call only (not the _no_guard recursion or a probe, mirroring
         # capture_live above), metadata only (no prompt/output body), and it NEVER raises into the call.
-        if not _no_guard and not _probe and r.get("error") and not r.get("_lane_failure_recorded"):
+        if not _no_guard and not _probe and r.get("error") and not (r.get("_lane_failure_recorded") or r.get("_usage_recorded")):
             try:
                 from ... import vendor_call as _vc
                 from spendguard.store.call_corpus import call_corpus_accessors as _call_corpus_accessors
@@ -1674,7 +1676,7 @@ def call(model, prompt, max_tokens=None, system=None, reasoning=None, schema=Non
             from ... import content_retention as _content_retention
             _content_retention.enqueue_governed_call_content(
                 r.get("call_id"), prompt, system, dict(r))
-    if (not _no_guard and intent and isinstance(r, dict) and r.get("lane_recovery")
+    if (not _no_guard and intent and isinstance(r, dict) and r.get("lane_recovery") and not r.get("_usage_recorded")
             and (r.get("error") or not (r.get("text") or "").strip())):
         if r.get("reason") == "dispatch_saturated":
             refusal = _admission_refusal_errors.SpendGateRefused(r.get("error") or "lane dispatch saturated")
@@ -2286,6 +2288,10 @@ def _call_once(model, prompt, max_tokens=None, system=None, reasoning=None, sche
                 in_tok=result.get("in_tok", 0), out_tok=result.get("out_tok", 0),
                 in_tok_basis=result.get("in_tok_basis"), prompt_consumption=result.get("prompt_consumption"),
                 provider_error=json.dumps(failure, ensure_ascii=True, default=str))
+            if result.get("in_tok") is not None and result.get("out_tok") is not None:
+                notice = "The provider reported usage; this failed attempt was recorded once and was not retried."
+                result = {**result, "_usage_recorded": True, "usage_notice": notice,
+                          "error": str(result.get("error") or "") + "; " + notice}
             return {**result, "_lane_failure_recorded": True}
 
         def _call_lane(_rejected_attempt=None):
@@ -3517,7 +3523,9 @@ def _call_once(model, prompt, max_tokens=None, system=None, reasoning=None, sche
                 _anthropic_reply_error = "Original schema violation: " + _shape_why
                 _anthropic_schema_violation = True
                 _result_error_type = "SchemaViolation"
-        return {**base, "text": text, "in_tok": in_tok, "out_tok": out_tok, "latency": dt, "cost": cost,
+        from ...manage.admission.admission_accessors import resolve_retained_usage_record as retained_usage_record
+        return {**base, **retained_usage_record(m if spec["kind"] == "anthropic" else r),
+                "text": text, "in_tok": in_tok, "out_tok": out_tok, "latency": dt, "cost": cost,
                 "cache_read_tok": _cache_read, "cache_write_tok": _cache_write,   # prompt-cache usage (feeds the receipt + reconcile)
                 "effort": _effort_sent,   # the reasoning_effort ACTUALLY sent (post heal/drop) = chosen_effort — the metered
                 #                           twin of the lane's applied-effort, so a pinned/metered_only row is verifiable
@@ -3563,10 +3571,13 @@ def _call_once(model, prompt, max_tokens=None, system=None, reasoning=None, sche
                     raise
                 # else best-effort: a transient learn failure never turns the 429 result into a crash
         from ... import models as send_model_catalog
+        from ...manage.admission.admission_accessors import resolve_account_provider_error_usage as account_provider_error_usage
+        charged_usage = account_provider_error_usage(e, raw, locals().get("kw", {}))
         # TRANSPARENT TO THE CONSUMER: this is the metered API path (a lane miss/error is returned earlier with
         # executor=<lane>), so say `executor="api"` — a caller can now tell lane-vs-API from the result alone.
         # `cause` surfaces the real reason behind a generic wrapper (e.g. 'Connection error.' ← 'ConnectTimeout').
-        return {**base, "latency": time.monotonic() - t0 if t0 is not None else None, "error": str(e), "error_type": type(e).__name__,
+        return {**base, **charged_usage, "latency": time.monotonic() - t0 if t0 is not None else None,
+                "error": str(e), "error_type": type(e).__name__,
                 "error_module": type(e).__module__, "error_origin": _exception_origin_frame(e),
                 "failure_kind": _failure_kind,
                 "status_code": _status, "provider_error": _perr, "error_code": getattr(e, "code", None), "retry_after": _retry,

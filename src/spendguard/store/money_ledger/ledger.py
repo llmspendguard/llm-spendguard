@@ -329,7 +329,8 @@ _USD_TO_KIND = {"batch_usd": "batch", "realtime_usd": "realtime", "est_chat_usd"
 _JSON_COLS = ("projects", "from_message_ids", "prior_message_ids", "post_message_ids", "tags")
 _EVIDENCE = ("source", "conv_id", "batch_id", "script", "model", "prompt_hash", "in_tok", "out_tok", "attr_what")
 _AUDIT_FIELDS = ("event_id", "ts", "actor", "pass", "field", "old_value", "new_value", "reason")
-_INDEXES = ("org", "day", "period", "conv_id", "source", "batch_id", "dedup_key", "reconciled", "model_kind", "status", "cost_basis")
+_INDEXES = ("org", "day", "period", "conv_id", "source", "batch_id", "dedup_key", "reconciled", "model_kind", "status", "cost_basis",
+            "adjusts_id", "reverses_id")
 _PROTECTED = {"id", "ts_utc", "occurred_at", "day", "period", "currency", "source", "dedup_key"}   # not changed by update()
 
 
@@ -818,6 +819,21 @@ class SpendLedger:
         if not self._defer:
             self._conn.commit()
 
+    @staticmethod
+    def _spend_event_money_columns(ev):
+        # A sub-micro real cost like $0.00000026 is now NON-zero (Decimal, not truncated micros) — the guard
+        # fires only on a genuinely MISSING cost, which is the bug it was written to catch.
+        nz = [c for c in USD_COLS if to_dec(ev.get(c)) != 0]
+        # UNPRICED and NON_BILLED_FAILURE are the legitimate zero-money rows. An unpriced call happened but its
+        # price is unknown; a non-billed failure was rejected before usage or a charge could exist. Both remain
+        # explicit forensic evidence without being assigned a money category. A row with neither a cost nor one
+        # of those explicit states has a genuinely missing cost, which remains a hard error.
+        is_non_billed_failure = (ev.get("cost_type") == NON_BILLED_FAILURE_KIND
+                                 and ev.get("billed") in (0, False))
+        if not nz and ev.get("cost_basis") not in ("unpriced", "price_estimate") and not is_non_billed_failure and not ev.get("adjusts_id"):
+            raise ValueError("spend event has no cost in any money column")
+        return nz
+
     @serialize_spend_ledger_mutation
     def record_event(self, ev, venv=None):
         """Record a spend event and return its evidence ID.
@@ -841,17 +857,7 @@ class SpendLedger:
                 if ev.get('currency', 'USD') == 'USD':
                     usd_to_nano_usd(str(ev[c]))
                 ev[c] = dec(ev[c])
-        # A sub-micro real cost like $0.00000026 is now NON-zero (Decimal, not truncated micros) — the guard
-        # fires only on a genuinely MISSING cost, which is the bug it was written to catch.
-        nz = [c for c in USD_COLS if to_dec(ev.get(c)) != 0]
-        # UNPRICED and NON_BILLED_FAILURE are the legitimate zero-money rows. An unpriced call happened but its
-        # price is unknown; a non-billed failure was rejected before usage or a charge could exist. Both remain
-        # explicit forensic evidence without being assigned a money category. A row with neither a cost nor one
-        # of those explicit states has a genuinely missing cost, which remains a hard error.
-        is_non_billed_failure = (ev.get("cost_type") == NON_BILLED_FAILURE_KIND
-                                 and ev.get("billed") in (0, False))
-        if not nz and ev.get("cost_basis") not in ("unpriced", "price_estimate") and not is_non_billed_failure:
-            raise ValueError("spend event has no cost in any money column")
+        nz = self._spend_event_money_columns(ev)
         if not ev.get("dedup_key") and not ev.get("source"):
             raise ValueError("spend event needs a dedup_key or a source")
         ev.setdefault("currency", "USD")
@@ -907,7 +913,12 @@ class SpendLedger:
     def _replace_price_estimate(row, changes):
         """A priced settlement supersedes the provisional API estimate."""
         from .ledger_money_aggregation import LLM_USD_COLS
-        if row[API_PRICE_ESTIMATE_COLUMN] and any(column in changes for column in LLM_USD_COLS):
+        amount_changes = any(column in changes for column in (*LLM_USD_COLS, API_PRICE_ESTIMATE_COLUMN))
+        authority = ("unpriced", "price_estimate", "estimate", "billed")
+        prior, incoming = row["cost_basis"], changes.get("cost_basis")
+        if amount_changes and prior in authority and incoming in authority and authority.index(incoming) < authority.index(prior):
+            return {}  # A less authoritative amount cannot supersede a settlement.
+        if any(column in changes for column in LLM_USD_COLS):
             return {**changes, API_PRICE_ESTIMATE_COLUMN: "0", "price_basis": None, "billed": 1}
         return changes
 
@@ -993,6 +1004,11 @@ class SpendLedger:
         row = self._conn.execute("SELECT * FROM spend_events WHERE id=?", (eid,)).fetchone()
         if not row:
             raise ValueError(f"no spend event {eid!r}")
+        if delta:
+            row = self.effective_spend_event(eid)
+            overrides = self._replace_price_estimate(row, overrides or {})
+            if not overrides or all(str(row[k]) == str(v) for k, v in overrides.items()):
+                return eid
         ev = {k: row[k] for k in self._cols}
         for jc in _JSON_COLS:                                 # deserialise so record_event() re-serialises cleanly
             if ev.get(jc):
@@ -1020,7 +1036,6 @@ class SpendLedger:
             # Every micro column gets a delta: the ones named in `changes` move to (new - old), and the ones
             # not named move by ZERO. A column omitted from a correction means "unchanged", and the only
             # posting that leaves a running total unchanged is 0 — not a second copy of it.
-            overrides = self._replace_price_estimate(row, overrides or {})
             for c in money_columns:
                 want = (overrides or {}).get(c)
                 ev[c] = str(to_dec(want) - to_dec(row[c])) if want is not None else "0"
@@ -1081,15 +1096,24 @@ class SpendLedger:
                                           overrides=changes, delta=True)
 
     @own_spend_ledger_read_scope
+    def effective_spend_event(self, event_id):
+        """One observation's current facts and net amounts, retaining its correction records."""
+        rows = self._conn.execute(
+            "SELECT * FROM spend_events WHERE id=? OR adjusts_id=? OR reverses_id=? ORDER BY rowid",
+            (event_id, event_id, event_id)).fetchall()
+        if not rows:
+            return None
+        result = dict(rows[-1])
+        for column in (*USD_COLS, API_PRICE_ESTIMATE_COLUMN):
+            result[column] = str(sum((to_dec(row[column]) for row in rows), to_dec(0)))
+        return result
+
+    @own_spend_ledger_read_scope
     def budget_effective_event_amount(self, event_id):
         """A measured call's current budget value, including its replacing corrections."""
         from .ledger_money_aggregation import LLM_USD_COLS
-        columns = (*LLM_USD_COLS, API_PRICE_ESTIMATE_COLUMN)
-        rows = self._conn.execute(
-            "SELECT " + ",".join(columns) +
-            " FROM spend_events WHERE id=? OR adjusts_id=? OR reverses_id=?",
-            (event_id, event_id, event_id)).fetchall()
-        return sum((to_dec(value) for row in rows for value in row), to_dec(0))
+        row = self.effective_spend_event(event_id) or {}
+        return sum((to_dec(row.get(column)) for column in (*LLM_USD_COLS, API_PRICE_ESTIMATE_COLUMN)), to_dec(0))
 
     # ── R: read ──
     @own_spend_ledger_read_scope

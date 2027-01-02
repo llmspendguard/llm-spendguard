@@ -213,7 +213,7 @@ def embed(texts, model=None, *, dimensions=None, max_batch=None, timeout_s=None,
     import spendguard.manage.admission.admission_accessors as _gp
     model = model or _embed_default_model()
     prov = _gp.resolve__provider_of(model)               # provider_for (prefix) → priced catalog; the canonical resolver
-    raw = model.split(":", 1)[1] if ":" in model else model
+    raw = model.split(":", 1)[-1]
     items = list(texts or [])
     timeout_s = timeout_s or _EMBED_TIMEOUT_S
     base = {"vectors": [], "model": raw, "dims": dimensions, "n": len(items),
@@ -267,7 +267,12 @@ def embed(texts, model=None, *, dimensions=None, max_batch=None, timeout_s=None,
         a judgement, not a parse). When a group is already a single input and STILL fails, it is recorded as failed
         WITH THE PROVIDER'S OWN REASON — we have bisected as far as we can, so the reason itself (not an inference of
         ours about why) tells the caller what is wrong, and re-running retries only the failed items. Never
-        double-pays: a rejected request billed nothing. Returns the largest sub-group size that SUCCEEDED (0 if
+        retries only refusals without usage.
+        A provider error carrying usage is a completed charge, even when it returned
+        no vector. Its receipt is preserved in the result and every affected input
+        is marked failed. Such a group is neither bisected nor sent again.
+        The SDK gate and this wrapper share the same accounting receipt, so the
+        charged group contributes one usage observation rather than one per item. Returns the largest sub-group size that SUCCEEDED (0 if
         none), so the outer loop can shrink _n for the rest of the run."""
         nonlocal missing_model_error
         if missing_model_error is not None:
@@ -277,6 +282,12 @@ def embed(texts, model=None, *, dimensions=None, max_batch=None, timeout_s=None,
         except Exception as e:
             if isinstance(e, _stop):
                 raise                                                 # a spend refusal / cap HALTS — never isolated
+            from ...manage.admission.admission_accessors import resolve_account_provider_error_usage as account_provider_error_usage
+            charged = account_provider_error_usage(e, raw, {"input": [items[i] for i in grp]})
+            if charged:
+                failed.extend({"i": index, "reason": str(e), "usage_notice": charged["usage_notice"]} for index in grp)
+                base.update(charged)
+                return 0
             if vendor_call.is_model_not_found_result(e):
                 missing_model_error = e
                 return 0
@@ -419,7 +430,7 @@ def embed_batch(texts, model=None, *, dimensions=None, jsonl_path=None, cap_doll
     import spendguard.manage.admission.admission_accessors as _gp
     model = model or _embed_default_model()
     prov = _gp.resolve__provider_of(model)               # provider_for (prefix) → priced catalog; the canonical resolver
-    raw = model.split(":", 1)[1] if ":" in model else model
+    raw = model.split(":", 1)[-1]
     items = list(texts or [])
     base = {"batch_id": None, "jsonl": None, "requests": len(items), "error": None}
     if not PROVIDERS.get(prov or "", {}).get("batch"):
@@ -444,7 +455,8 @@ def embed_batch(texts, model=None, *, dimensions=None, jsonl_path=None, cap_doll
                                       "url": "/v1/embeddings", "body": body}) + "\n")
         from . import submit as _submit
         bid = _submit.guarded_submit(jsonl_path, model=raw, cap_dollars=cap_dollars, batch=True,
-                                     submit=submit, endpoint="/v1/embeddings", preflight=preflight)
+                                     submit=submit, endpoint="/v1/embeddings", preflight=preflight,
+                                     substitution_notices=(base.get("substitution_notice"),))
         notice = getattr(bid, "substitution_notice", None)
         if notice:
             base["substitution_notice"] = notice

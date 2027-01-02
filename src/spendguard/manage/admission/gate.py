@@ -20,6 +20,11 @@ Audit trail: data/spend_audit/gate_log.jsonl (one line per submission, with deci
 """
 from spendguard.generate.execution import execution_accessors as _execution_accessors
 from . import admission_accessors as _admission_accessors
+from .admission_accessors import (
+    resolve_extract_raw_http_usage as extract_raw_http_usage,
+    resolve_retain_usage_record as retain_usage_record,
+    resolve_retained_usage_record as retained_usage_record,
+)
 import io
 import contextvars
 import math
@@ -106,6 +111,9 @@ def _call_orig(orig, self, a, kw):
     tok = http_capture.in_sdk_call.set(True)
     try:
         return orig(self, *a, **kw)
+    except Exception as error:
+        _account_sdk_error(error, kw)
+        raise
     finally:
         http_capture.in_sdk_call.reset(tok)
 
@@ -115,8 +123,69 @@ async def _call_orig_async(orig, self, a, kw):
     tok = http_capture.in_sdk_call.set(True)
     try:
         return await orig(self, *a, **kw)
+    except Exception as error:
+        _account_sdk_error(error, kw)
+        raise
     finally:
         http_capture.in_sdk_call.reset(tok)
+
+
+def provider_error_usage(error):
+    """Read provider-declared usage from an SDK error's structured response carriers."""
+    bodies = [getattr(error, "body", None)]
+    response = getattr(error, "response", None)
+    if response is not None:
+        try:
+            bodies.append(response.json())
+        except (ValueError, AttributeError):
+            pass
+    for body in bodies:
+        if isinstance(body, str):
+            try:
+                body = json.loads(body)
+            except ValueError:
+                continue
+        usage = extract_raw_http_usage(body)
+        if usage is not None:
+            return body, usage
+    return None
+
+
+def account_provider_error_usage(error, model, kw):
+    """A charged error is terminal and uses the same exactly-once writer as a completed reply."""
+    retained = retained_usage_record(error)
+    if retained:
+        return retained
+    reported = provider_error_usage(error)
+    if reported is None:
+        return {}
+    body, (reported_model, in_tok, out_tok) = reported
+    used = reported_model or model
+    from ...store.reference_data import model_record
+    record = model_record(used) or {}
+    if (record.get("capabilities") or {}).get("mode") == "embedding" and out_tok is None:
+        out_tok = 0  # The declared embedding kind generates no output tokens.
+    usage = body["usage"]
+    call_id = _record_rt(used, kw, in_tok, out_tok,
+                        cached=usage.get("cache_read_input_tokens", 0),
+                        cache_creation=usage.get("cache_creation_input_tokens", 0),
+                        basis=budget_basis_billed())
+    amount, price_basis = ((None, None) if out_tok is None else
+        pricing.estimated_model_token_cost(used, _provider_of(used), in_tok, out_tok))
+    notice = "The vendor reported usage on this error; it was accounted once and was not retried."
+    error.args = (str(error) + "; " + notice,)
+    if hasattr(error, "message"):
+        error.message += "; " + notice
+    return retain_usage_record(error, {"_usage_recorded": True, "usage_call_id": call_id,
+        "in_tok": in_tok, "out_tok": out_tok, "cost": None if price_basis else amount,
+        "usage_notice": notice})
+
+
+def _account_sdk_error(error, kw):
+    try:
+        return account_provider_error_usage(error, kw.get("model"), kw)
+    except Exception as accounting_error:
+        _gate_warn_once(f"[spend_gate] error usage accounting failed: {accounting_error}")
 
 
 def budget_basis_estimate():
@@ -1626,6 +1695,7 @@ class _StreamProxy:
             sg[1]["stream_end"] = "complete"
         except BaseException as error:
             sg[1]["stream_end"] = "client_closed" if isinstance(error, GeneratorExit) else "transport_error"
+            sg[1]["usage_error"] = error
             raise
         finally:
             sg[1].setdefault("stream_end", "client_closed")
@@ -1674,6 +1744,7 @@ class _AsyncStreamProxy:
             sg[1]["stream_end"] = "complete"
         except BaseException as error:
             sg[1]["stream_end"] = "client_closed" if isinstance(error, GeneratorExit) else "transport_error"
+            sg[1]["usage_error"] = error
             raise
         finally:
             sg[1].setdefault("stream_end", "client_closed")
@@ -1954,7 +2025,8 @@ def _account_failopen(r, model, kw, est_fn, act_fn, t0, is_async):
     try:
         if kw.get("stream"):                                  # capture actual usage as the stream is consumed
             try:
-                return _observe_stream(r, model, kw, est_fn, t0, is_async)
+                return _observe_stream(r, model, kw, est_fn, t0, is_async,
+                                       account_error=lambda error: account_provider_error_usage(error, model, kw))
             except Exception:
                 _rt_account(model, kw, r, est_fn, act_fn, time.monotonic() - t0)   # proxy build failed → estimate, keep r
                 return r
@@ -2097,12 +2169,18 @@ class _GatedStreamManager:
                              f"this call is MISSING from the ledger.\n")
 
     def __enter__(self):
-        self._entered_stream = self._inner.__enter__()
+        try:
+            self._entered_stream = self._inner.__enter__()
+        except Exception as error:
+            _account_sdk_error(error, self._kw)
+            raise
         return _GatedMessageStream(self._entered_stream, self, self._final_attr)
 
     def __exit__(self, *exc):
         interrupted = bool(exc and exc[0] is not None)
         try:
+            if interrupted and _account_sdk_error(exc[1], self._kw):
+                self._recorded = True
             if interrupted and not self._recorded and self._entered_stream is not None:
                 # The SDK accumulates provider-reported usage before a failed read; do not resume that read.
                 snapshot = getattr(self._entered_stream, "current_message_snapshot", None)
@@ -2174,9 +2252,15 @@ class _GatedAsyncStreamManager:
                              f"the ledger.\n")
 
     async def __aenter__(self):
-        return _GatedAsyncMessageStream(await self._inner.__aenter__(), self, self._final_attr)
+        try:
+            return _GatedAsyncMessageStream(await self._inner.__aenter__(), self, self._final_attr)
+        except Exception as error:
+            _account_sdk_error(error, self._kw)
+            raise
 
     async def __aexit__(self, *exc):
+        if exc and exc[1] is not None:
+            _account_sdk_error(exc[1], self._kw)
         return await self._inner.__aexit__(*exc)
 
 
@@ -3804,3 +3888,6 @@ _refusal_accessors.set_plan_quota_exhausted_refusal_resolver(lambda: PlanQuotaEx
 _refusal_accessors.set_lane_unavailable_reason_resolver(lambda: LANE_UNAVAILABLE)
 
 _admission_accessors.set_record_metered_success_for_intent_caps_resolver(record_metered_success_for_intent_caps)
+
+_admission_accessors.set_account_provider_error_usage_resolver(account_provider_error_usage)
+_admission_accessors.set_provider_error_usage_resolver(provider_error_usage)

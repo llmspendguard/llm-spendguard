@@ -1009,11 +1009,11 @@ def batch_collection_recovery_facts(info, request, notices):
     if is_model_not_found_result(_batch_vendor_error_evidence(info)):
         _record_batch_unserved_model(requested)
         successor, notice = resolve_unserved_model("openai", requested, reason="model_not_found")
-        if notice:
+        if notice and successor != requested and not notice.get("error"):
             result.update(substitution_notice=notice,
                           resubmit_payload={**request, "body": {**request["body"], "model": successor}})
         else:
-            result["recovery_gap"] = "no supported successor could be resolved"
+            result["recovery_gap"] = f"{requested} does not exist; no different supported successor could be resolved"
     return result
 
 

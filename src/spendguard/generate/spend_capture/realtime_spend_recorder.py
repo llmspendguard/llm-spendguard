@@ -25,6 +25,14 @@ correction replaces the provisional amount; a closed-period correction posts
 the corresponding delta. Process-local accounting tracks only its own finished
 events and reads their net corrected value. Persistent caps also include calls
 from earlier processes. Merely admitting a request books no process-local usage.
+
+SDK exceptions and successful replies share this writer. The gate retains the
+writer receipt on both the SDK wrapper and its usage-bearing value; adapters
+reuse that receipt instead of creating a second forensic call record. Error
+classification belongs to the SDK boundary, while this module remains the
+owner of measured tokens, ledger events and the process-local projection.
+A refusal can therefore retain its failure outcome without hiding its usage.
+The receipt identifies a completed accounting operation, not a successful answer.
 """
 
 import atexit as _atexit
@@ -302,7 +310,7 @@ def _record_rt(model, kw, in_tok, out_tok, cached=0, latency=None, output=None, 
                 cache_write_tok=cache_creation)
         except Exception as exc:
             _gate_warn_once(f"[spend_gate] incomplete output usage for {model}; input floor unavailable: {exc}")
-        _call_corpus_accessors.resolve_calls_record_call(prov, model, "realtime", None, in_tok=call_input, out_tok=out_tok,
+        call_id = _call_corpus_accessors.resolve_calls_record_call(prov, model, "realtime", None, in_tok=call_input, out_tok=out_tok,
                            latency=latency, finish=finish, executor="api",
                            cache_read_tok=cache_read_tok, cache_write_tok=cache_write_tok,
                            input_cost_floor=input_floor, partial_usage=partial_usage,
@@ -315,7 +323,7 @@ def _record_rt(model, kw, in_tok, out_tok, cached=0, latency=None, output=None, 
                            basis=basis, per_item_max=per_item_max, reasoning_tokens=reasoning_tokens)
         _gate_warn_once(f"[spend_gate] INCOMPLETE settlement for {model}: token count partial or unreported; "
                         "only the known input floor is booked; total spend remains unknown")
-        return
+        return call_id
     priced = _completed_token_price(prov, model, in_tok, out_tok, cached, cache_creation, cost)
     if priced is None:
         return
@@ -336,29 +344,25 @@ def _record_rt(model, kw, in_tok, out_tok, cached=0, latency=None, output=None, 
     if price_basis:
         row_observation["cost_basis"] = "price_estimate"
     _content = dict(prompt=_prompt_text(kw), output=output) if _call_corpus_accessors.resolve_calls_call_recording_consent_enabled() else {}
-    if _meta_intent():                            # meta call → meta ledger only (not workload realtime)
+    meta = _meta_intent()
+    if meta:  # Meta and workload events have separate ledger owners, but one call-corpus receipt.
         event_id = _admission_accessors.resolve_budget_record_meta(prov, model, cost, **(
             {"price_basis": price_basis, "in_tok": in_tok, "out_tok": out_tok} if price_basis else {}))
-        if unpriced_unit:
-            return
-        call_id = _admission_accessors.resolve_record_metered_success_for_intent_caps(prov, model, "realtime", cost, in_tok=call_input, out_tok=out_tok, latency=latency,
-                      **_content, finish=finish, effort=_effort, executor="api",
-                      cache_read_tok=cache_read_tok, cache_write_tok=cache_write_tok,
-                      reasoning_tokens=reasoning_tokens, **row_observation)
-        _link_completed_estimate_call(event_id, call_id, price_basis)
-        return
-    event_id = _rt_record(prov, model, cost, in_tok=in_tok, out_tok=out_tok, cached=cached, basis=basis,
-               per_item_max=per_item_max, reasoning_tokens=reasoning_tokens, price_basis=price_basis)
+    else:
+        event_id = _rt_record(prov, model, cost, in_tok=in_tok, out_tok=out_tok, cached=cached, basis=basis,
+                   per_item_max=per_item_max, reasoning_tokens=reasoning_tokens, price_basis=price_basis)
     call_id = None
     if not unpriced_unit:
-        call_id = _admission_accessors.resolve_record_metered_success_for_intent_caps(prov, model, "realtime", cost, in_tok=call_input, out_tok=out_tok, latency=latency,
-                          **_content, finish=finish, effort=_effort,
-                          cache_read_tok=cache_read_tok, cache_write_tok=cache_write_tok,
-                          # EXPLICIT 'api' (not NULL): this is the metered realtime path. A lane call records via the
-                          # adapters subscription path with executor=<lane>, so stamping 'api' here makes EVERY row
-                          # classify $0-lane vs cash-metered with no guessing (legacy NULL rows read as metered too).
-                          executor="api", reasoning_tokens=reasoning_tokens, **row_observation)
+        call_id = _admission_accessors.resolve_record_metered_success_for_intent_caps(
+            prov, model, "realtime", cost, in_tok=call_input, out_tok=out_tok, latency=latency,
+            # Explicit API attribution distinguishes measured realtime use from
+            # subscription lane observations, which name their own executor.
+            **_content, finish=finish, effort=_effort, executor="api",
+            cache_read_tok=cache_read_tok, cache_write_tok=cache_write_tok,
+            reasoning_tokens=reasoning_tokens, **row_observation)
     _link_completed_estimate_call(event_id, call_id, price_basis)
+    if meta:
+        return call_id
     try:                                              # max_tokens TRUNCATION detection (a fact) + per-sig telemetry
         _intent = (_call_corpus_accessors.resolve_calls_current().get("intent") or "").strip()
         if not _intent.startswith("spendguard:"):
@@ -371,6 +375,7 @@ def _record_rt(model, kw, in_tok, out_tok, cached=0, latency=None, output=None, 
                                    call_id=call_id)
     except Exception:
         pass
+    return call_id
 
 
 
@@ -432,9 +437,12 @@ def _rt_account(model, kw, result, est_fn, act_fn, latency=None, record_rt=None,
             elif cache_read_tok is not None and act_fn in (_act_oai_chat, _act_oai_resp, _act_oai_embeddings):
                 cache_write_tok = 0  # OpenAI automatic caching has no separate cache-write charge.
         bearer = _usage_bearer(result)
-        recorder(model, kw, in_tok, out_tok, _cached_in(bearer), latency, _output_text(result), _finish(result),
+        call_id = recorder(model, kw, in_tok, out_tok, _cached_in(bearer), latency, _output_text(result), _finish(result),
                    basis=basis, per_item_max=pim, cache_creation=_cache_creation(bearer), reasoning_tokens=_rt_reasoning_report(result),
                    cache_read_tok=cache_read_tok, cache_write_tok=cache_write_tok)
+        receipt = {"_usage_recorded": True, "usage_call_id": call_id}
+        retain_usage_record(result, receipt)
+        retain_usage_record(bearer, receipt)
         _record_tool_fees(model, kw, result, record_rt=recorder)
     except Exception as e:
         print(f"[spend_gate] WARN real-time accounting failed ({e})", file=sys.stderr)
@@ -524,7 +532,8 @@ def _pull_usage(chunk, acc):
         pass
 
 
-def _observe_stream(stream, model, kw, est_fn, t0, is_async, record_rt=None, estimate_fallback=None):
+def _observe_stream(stream, model, kw, est_fn, t0, is_async, record_rt=None, estimate_fallback=None,
+                    account_error=None):
     """Wrap a streaming response in a TRANSPARENT proxy that passes every chunk through, captures usage as it streams,
     and on exhaustion records the ACTUAL usage (or the estimate if none was emitted) — 'capture as it happens'.
     A stream interrupted after the vendor's final usage retains its billed settlement.
@@ -534,6 +543,8 @@ def _observe_stream(stream, model, kw, est_fn, t0, is_async, record_rt=None, est
 
     def _done():
         try:
+            if account_error is not None and account_error(acc.get("usage_error")):
+                return
             stream_exhausted = acc.get("stream_end") == "complete"
             # Reading to the vendor's own end proves the last usage seen is the last there is, even when it came
             # before the finish reason. Only an interrupted stream needs usage that arrived with or after it.
@@ -678,6 +689,31 @@ _admission_accessors.set__act_finetune_resolver(_act_finetune)
 _admission_accessors.set_realtime_spend_total_resolver(realtime_spend_total)
 
 
+def retained_usage_record(value):
+    """Return the receipt retained by the completed usage writer.
+
+    The marker means accounting ran, including when optional call recording is
+    disabled and no call id was allocated. It does not turn a refusal into a
+    successful answer. The adapter keeps the vendor outcome while suppressing
+    its duplicate forensic write and any automatic resend.
+
+    A wrapper and its parsed usage bearer can be different SDK objects. Both
+    carry this same receipt so either adapter representation identifies the
+    completed operation. Re-reading a receipt never creates a ledger event.
+    An error with no provider usage has no receipt and retains its usual retry
+    policy; an amount projected for admission alone cannot create one either.
+    Price authority stays on the linked event, allowing a later bill to correct
+    an estimate without adding another call or another accounting receipt.
+    """
+    return getattr(value, "_spendguard_usage_record", None) or {}
+
+
+def retain_usage_record(value, receipt):
+    if value is not None:
+        object.__setattr__(value, "_spendguard_usage_record", receipt)
+    return receipt
+
+
 def extract_raw_http_usage(body):
     """(model, in_tok, out_tok) from a known provider response body, else None. Shapes: OpenAI chat
     (usage.prompt/completion_tokens), Responses + Anthropic (usage.input/output_tokens), embeddings
@@ -708,3 +744,12 @@ def is_raw_http_batch_control_path(path):
     stays a loud leak signal — this narrows the benign case to the control plane only."""
     segs = (path or "").rstrip("/").split("/")
     return "files" in segs or "batches" in segs
+
+# Admission and execution share the receipt carried by a response or exception.
+# Register these capture operations through the existing inbound seam so the SDK
+# error handler can reuse them without importing this module back through the gate.
+_admission_accessors.set_retained_usage_record_resolver(retained_usage_record)
+
+_admission_accessors.set_retain_usage_record_resolver(retain_usage_record)
+
+_admission_accessors.set_extract_raw_http_usage_resolver(extract_raw_http_usage)
