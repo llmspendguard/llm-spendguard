@@ -25,7 +25,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from ..platform import release, release_version
 from ..egress import redact
 from ..store.configuration import logged_web_request
-from .mcp_server import DrainableThreadedHTTPServer
+from .mcp_server import DrainableThreadedHTTPServer, serve_http_until_interrupted
 
 WEB_GET_ROUTES = ("/health", "/metadata")
 WEB_POST_ROUTES = ("/ask", "/embed")
@@ -171,7 +171,7 @@ def serve(host=DEFAULT_HOST, port=DEFAULT_PORT, token=None):
     print(f"spendguard ask server on http://{host}:{port}  (POST /ask · GET /health · /metadata)"
           + ("  [Bearer token required]" if token else "  [localhost, no auth]"))
     try:
-        httpd.serve_forever()
+        serve_http_until_interrupted(httpd)
     except KeyboardInterrupt:
         pass
     finally:

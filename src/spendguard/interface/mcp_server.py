@@ -38,6 +38,7 @@ import json
 import contextvars
 import logging
 import os
+import signal
 import sys
 import threading
 import traceback
@@ -104,6 +105,37 @@ class DrainableThreadedHTTPServer:
                 return False
             self._drain_closed = True
             return True
+
+
+def serve_http_until_interrupted(server, **serve_options):
+    """Serve until Ctrl-C, also when Python discards the interrupt.
+
+    Python drops an exception raised while it destroys an object, such as a finished child process. The handler
+    therefore records the interrupt before it raises, and the next service tick stops a server that missed it.
+    """
+    interrupted = False
+    run_service_tick = server.service_actions
+
+    def record_server_interrupt(_signal_number, _frame):
+        nonlocal interrupted
+        interrupted = True
+        raise KeyboardInterrupt
+
+    def stop_or_run_service_tick():
+        if interrupted:
+            raise KeyboardInterrupt
+        run_service_tick()
+
+    owns_interrupt = (threading.current_thread() is threading.main_thread()
+                      and signal.getsignal(signal.SIGINT) is signal.default_int_handler)
+    server.service_actions = stop_or_run_service_tick
+    if owns_interrupt:
+        signal.signal(signal.SIGINT, record_server_interrupt)
+    try:
+        server.serve_forever(**serve_options)
+    finally:
+        if owns_interrupt:
+            signal.signal(signal.SIGINT, signal.default_int_handler)
 
 
 @contextmanager
@@ -1688,7 +1720,7 @@ def serve_http(host="127.0.0.1", port=4913):
 
     with DescriptorGuardedMCPHTTPServer((host, port), handler_class) as server:
         try:
-            server.serve_forever(poll_interval=poll_interval)
+            serve_http_until_interrupted(server, poll_interval=poll_interval)
         except MCPDescriptorPressureError:
             logging.getLogger(__name__).exception("Stopping MCP HTTP daemon for supervised descriptor recovery")
 

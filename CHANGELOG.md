@@ -13,6 +13,8 @@ All notable changes to **llm-spendguard**. Format loosely follows Keep a Changel
   no record is deleted.
 
 ### Fixed
+- **Ctrl-C always stops the local web and MCP servers.** Python could discard it when it came at the moment a finished
+  helper program was cleaned up; the server then went on.
 - **An agent job that made its edits is finished, also when it ends without a closing text.** It was called refused. Actions
   the agent was not allowed to take are named in the result, and only a job that never started is called refused.
 - **Codex calls wait while the shared helper changes over.** They were refused at once after every update until the new
