@@ -18,6 +18,8 @@ CI_CACHE_STRICT_JOBS = ("test", "tests-passed", "pricing-check")
 CI_CACHE_INSTALL_JOBS = (
     "test", "tests-passed", "pricing-check", "readiness-evidence", "readiness-partition", "readiness",
 )
+CI_CACHE_REUSE_CONDITION = "needs.gate-plan.outputs.reused != 'true'"
+CI_CACHE_FINAL_CONDITION = "always() && " + CI_CACHE_REUSE_CONDITION
 CI_CACHE_VERIFICATION_CONDITION = "${{ always() && needs.test.result == 'success' }}"
 CI_CACHE_ACTION_NAME = "actions/cache"
 CI_CACHE_PYTHON_VERSIONS_BY_JOB = {
@@ -115,9 +117,11 @@ def verify_ci_environment_cache_contract(workflow_text):
     for job_name in CI_CACHE_STRICT_JOBS:
         job = workflow["jobs"][job_name]
         install_lines = CI_SHARD_INSTALL_LINES if job_name == "test" else CI_CACHE_INSTALL_LINES
-        assert set(CI_CACHE_DISABLED_FIELDS).intersection(job) == ({"if"} if job_name == "tests-passed" else set())
+        assert set(CI_CACHE_DISABLED_FIELDS).intersection(job) == ({"if"} if job_name in ("test", "tests-passed") else set())
         if job_name == "tests-passed":
-            assert job["if"] == "always()"
+            assert job["if"] == CI_CACHE_FINAL_CONDITION
+        if job_name == "test":
+            assert job["if"] == CI_CACHE_REUSE_CONDITION
         assert not set(workflow["env"]).intersection(job.get("env", {}))
         if job_name in CI_CACHE_PYTHON_VERSIONS_BY_JOB:
             assert job["strategy"]["matrix"]["python-version"] == CI_CACHE_PYTHON_VERSIONS_BY_JOB[job_name]
