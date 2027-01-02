@@ -4,6 +4,7 @@ from _pytest_fixture_bridge import align_test_startup_home
 
 align_test_startup_home(prefix="sg-test-codex-pool-admission-bounds-")
 import contextlib
+import math
 import os
 from concurrent.futures import ThreadPoolExecutor
 import socket
@@ -35,6 +36,8 @@ ADMISSION_TEST_PROMPT = "offline admission fixture"
 ADMISSION_TEST_BROKER_ATTEMPT_CAP = 4
 ADMISSION_TEST_BROKER_DEADLINE_S = 0.3
 ADMISSION_TEST_BROKER_TIMING_ALLOWANCE_S = 0.15
+ADMISSION_TEST_REAL_TIME_BUDGET_RATIO = 20
+ADMISSION_TEST_RECOVERY_POOL_SIZE = 2
 ADMISSION_TEST_REPLY = {"text": "admitted", "error": None}
 ADMISSION_PIPE_FILL_BLOCK = b"x" * 4096
 
@@ -116,6 +119,7 @@ class CodexAdmissionBoundsGuards(unittest.TestCase):
         attempts = []
         now = [time.monotonic()]
         pauses = []
+        started = time.monotonic()
 
         def advance_missing_broker_pause(pause):
             pauses.append(pause)
@@ -140,6 +144,11 @@ class CodexAdmissionBoundsGuards(unittest.TestCase):
         self.assertAlmostEqual(result["waited_s"], ADMISSION_TEST_BROKER_DEADLINE_S)
         self.assertEqual(len(attempts), len(pauses))
         self.assertGreater(min(pauses), 0)
+        self.assertLess(time.monotonic() - started,
+                        ADMISSION_TEST_BROKER_DEADLINE_S * ADMISSION_TEST_REAL_TIME_BUDGET_RATIO)
+        smallest_pause = (codex_daemon_broker._CONNECT_BACKOFF_INITIAL_S
+                          * codex_daemon_broker._BROKER_BACKOFF_JITTER_FLOOR)
+        self.assertLessEqual(len(attempts), math.ceil(ADMISSION_TEST_BROKER_DEADLINE_S / smallest_pause) + 1)
         local.run_warm.assert_not_called()
 
     def test_missing_broker_cache_shares_probe_and_invalidates_on_creation(self):
@@ -482,7 +491,11 @@ class CodexAdmissionBoundsGuards(unittest.TestCase):
                                       dict(ADMISSION_TEST_REPLY)]),
             ensure_running=Mock(side_effect=restart_unavailable_worker),
             shutdown=Mock(), running=Mock(return_value=True))
-        pool = codex_daemon._CodexDaemonPool(lambda: worker, size=ADMISSION_TEST_POOL_SIZE)
+        healthy_worker = SimpleNamespace(run_warm=Mock(return_value=dict(ADMISSION_TEST_REPLY)),
+                                        ensure_running=Mock(return_value=object()), shutdown=Mock(),
+                                        running=Mock(return_value=True))
+        workers = iter((worker, healthy_worker))
+        pool = codex_daemon._CodexDaemonPool(lambda: next(workers), size=ADMISSION_TEST_RECOVERY_POOL_SIZE)
         try:
             pool.run_warm(ADMISSION_TEST_PROMPT, admission_timeout=ADMISSION_TEST_WAIT_S,
                           recycle_on_timeout=False)
@@ -492,7 +505,9 @@ class CodexAdmissionBoundsGuards(unittest.TestCase):
                                    recycle_on_timeout=False)
             self.assertEqual(result, ADMISSION_TEST_REPLY)
             self.assertLess(time.monotonic() - started, ADMISSION_TEST_BROKER_DEADLINE_S)
-            self.assertEqual(worker.run_warm.call_count, 2)
+            self.assertEqual(worker.run_warm.call_count, 1)
+            healthy_worker.run_warm.assert_called_once()
+            self.assertEqual(pool._size, ADMISSION_TEST_RECOVERY_POOL_SIZE)
             allow_recovery.set()
             self.assertTrue(recovered.wait(ADMISSION_TEST_WAIT_S))
         finally:

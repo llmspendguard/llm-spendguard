@@ -15,6 +15,9 @@ All notable changes to **llm-spendguard**. Format loosely follows Keep a Changel
 ### Fixed
 - **An agent job that made its edits is finished, also when it ends without a closing text.** It was called refused. Actions
   the agent was not allowed to take are named in the result, and only a job that never started is called refused.
+- **Codex calls wait while the shared helper changes over.** They were refused at once after every update until the new
+  helper had warmed all its workers. The helper now serves first and warms afterwards, repairs a lost connection point,
+  and ends in limited time. A call waits only within the time it already has.
 - **The release check asks each route for an exact echo** and keeps the expected value with the record, so a model's
   arithmetic no longer decides whether a route works.
 - **Use-log records survive rotation races.** Appends retry when the live file changes, and readers rescan when an archive changes during the read.

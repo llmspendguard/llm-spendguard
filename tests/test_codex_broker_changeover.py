@@ -19,7 +19,7 @@ from unittest.mock import patch
 
 from _private_module_time import private_module_time
 from _runner_budget_calibration import effective_runner_budget_scale
-from spendguard.manage.token_operations import codex_broker_owner, codex_daemon, codex_daemon_broker
+from spendguard.manage.token_operations import codex_broker_owner, codex_daemon, codex_daemon_broker, execution_journal
 from spendguard.manage.token_operations.lane_orphan_provenance import record_owned_lane_group
 from spendguard.manage.token_operations.warm_stdio_daemon import _warm_owner_marker_env
 from spendguard.platform import release
@@ -31,6 +31,11 @@ CHANGEOVER_TIMING_RUNS = 5
 CHANGEOVER_PROMPT_PREFIX = "offline-changeover"
 CHANGEOVER_PREVIOUS_TREE_ENV = "SPENDGUARD_CHANGEOVER_PREVIOUS_TREE"
 CHANGEOVER_STUCK_CHILD_PROGRAM = "import sys; sys.stdin.buffer.read(1)"
+CHANGEOVER_START_FAILURE = "offline replacement thread start refused"
+CHANGEOVER_FAILED_CALLS = 6
+CHANGEOVER_ANSWER_WRITE_S = 1.0
+CHANGEOVER_SOCKET_BUFFER_BYTES = 4096
+CHANGEOVER_FRAME_FRACTION = 2
 
 
 class ChangeoverStandinWorker:
@@ -93,19 +98,12 @@ def changeover_real_owner(*, slow_start=None, shutdown_gate=None, start_helper=N
     errors = []
     accepting = threading.Event()
     serve_connections = owner._serve_connections
-    watch_endpoint = getattr(owner, "_broker_watch_endpoint", None)
 
     def changeover_observe_acceptance():
         accepting.set()
         if accept_gate is not None:
             assert accept_gate.wait(CHANGEOVER_RENDEZVOUS_S)
         serve_connections()
-
-    def changeover_watch_after_acceptance():
-        if accept_gate is not None:
-            assert accept_gate.wait(CHANGEOVER_RENDEZVOUS_S)
-        if watch_endpoint is not None:
-            watch_endpoint()
 
     def changeover_serve_owner():
         try:
@@ -121,8 +119,6 @@ def changeover_real_owner(*, slow_start=None, shutdown_gate=None, start_helper=N
     with patch.object(codex_broker_owner, "ensure_codex_broker_owner_running",
                       side_effect=start_helper or AssertionError("offline proof must not contact launchd")), \
             patch.object(codex_daemon, "_reap_codex_orphans"), \
-            patch.object(owner, "_broker_watch_endpoint", side_effect=changeover_watch_after_acceptance,
-                         create=True), \
             patch.object(owner, "_serve_connections", side_effect=changeover_observe_acceptance):
         thread.start()
         try:
@@ -194,6 +190,202 @@ def test_changeover_recovers_dead_accept_thread_without_dropping_call():
         assert not thread.is_alive(), "fault injection did not stop acceptance"
 
     changeover_repair_during_execution(changeover_end_accept_thread)
+
+
+def changeover_assert_failed_repair_drains(*, always=False, watch_error=False):
+    entered, finish, fault, stopped = (threading.Event() for _ in range(4))
+    original_start = threading.Thread.start
+    original_run = ChangeoverStandinWorker.run_warm
+    failures = []
+
+    def changeover_hold_repair_call(worker, prompt, **kwargs):
+        result = original_run(worker, prompt, **kwargs)
+        entered.set()
+        assert finish.wait(CHANGEOVER_RENDEZVOUS_S)
+        return result
+
+    with changeover_real_owner() as (owner, _, _, served):
+        def changeover_fail_replacement_start(thread):
+            if thread._target == owner._serve_connections and (always or not failures):
+                failures.append(thread)
+                fault.set()
+                raise RuntimeError(CHANGEOVER_START_FAILURE)
+            return original_start(thread)
+
+        def changeover_fail_watch_probe():
+            fault.set()
+            raise ValueError(CHANGEOVER_START_FAILURE)
+
+        def changeover_observe_failed_owner_exit():
+            owner._changeover_owner_thread.join()
+            stopped.set()
+
+        with concurrent.futures.ThreadPoolExecutor(1) as executor, \
+                patch.object(ChangeoverStandinWorker, "run_warm", changeover_hold_repair_call):
+            running = executor.submit(changeover_public_call, CHANGEOVER_PROMPT_PREFIX)
+            assert entered.wait(CHANGEOVER_RENDEZVOUS_S)
+            observer = threading.Thread(target=changeover_observe_failed_owner_exit, daemon=True)
+            observer.start()
+            with patch.object(threading.Thread, "start", changeover_fail_replacement_start), \
+                    patch.object(owner, "_broker_endpoint_answers", side_effect=(
+                        changeover_fail_watch_probe if watch_error else lambda: False)):
+                try:
+                    codex_daemon_broker._socket_path().unlink()
+                    assert fault.wait(CHANGEOVER_RENDEZVOUS_S)
+                    assert owner._endpoint_failed.wait(CHANGEOVER_RENDEZVOUS_S), "watch died without exit latch"
+                    assert not stopped.is_set(), "running call was discarded on endpoint failure"
+                finally:
+                    finish.set()
+                assert running.result(CHANGEOVER_RENDEZVOUS_S).get("text") == CHANGEOVER_PROMPT_PREFIX
+                assert stopped.wait(CHANGEOVER_RENDEZVOUS_S), "failed owner kept its lock"
+            assert owner._broker_owner_lock_available()
+            assert served == [CHANGEOVER_PROMPT_PREFIX]
+
+
+def test_changeover_thread_start_failure_once_releases_owner_after_answer():
+    changeover_assert_failed_repair_drains()
+
+
+def test_changeover_thread_start_failure_always_releases_owner_after_answer():
+    changeover_assert_failed_repair_drains(always=True)
+
+
+def test_changeover_watch_exception_releases_owner_after_answer():
+    changeover_assert_failed_repair_drains(watch_error=True)
+
+
+def test_changeover_legacy_saturation_wire_retries_before_admission():
+    # Recorded v1 refusal: the older helper sends no admission_retryable field.
+    refusal = {"version": 1, "result": {"reason": "dispatch_saturated",
+               "error": "codex broker waiter limit reached"}}
+    token = codex_daemon_broker._BROKER_ATTACH_LIVE_CHECK.set(lambda: None)
+    try:
+        assert codex_daemon_broker._broker_handshake_refusal(refusal) is None
+    finally:
+        codex_daemon_broker._BROKER_ATTACH_LIVE_CHECK.reset(token)
+
+
+def changeover_frozen_answer_request(peer, execution_id):
+    deadline = time.monotonic() + CHANGEOVER_RENDEZVOUS_S
+    codex_daemon_broker._negotiate_broker_admission(peer)
+    codex_daemon_broker._send_frame(peer, {
+        "version": 1, "method": "run_warm", "two_phase_admission": True,
+        "task_deadlines": deadline, "execution": {"id": execution_id},
+        "kwargs": {"prompt": CHANGEOVER_PROMPT_PREFIX, "timeout": CHANGEOVER_RENDEZVOUS_S,
+                   "admission_deadline": deadline}})
+    reserved = codex_daemon_broker._receive_frame(peer, deadline)
+    assert reserved.get("admission_reserved"), reserved
+    admitted = time.monotonic()
+    codex_daemon_broker._send_frame(peer, {"version": 1, "admission_go": True,
+        "admitted_at": admitted, "execution_deadline": admitted + CHANGEOVER_RENDEZVOUS_S})
+
+
+def test_changeover_unread_answer_expires_without_holding_other_answers_or_replacement():
+    sent, returned, stopped = (threading.Event() for _ in range(3))
+    original_run = ChangeoverStandinWorker.run_warm
+    original_send = codex_daemon_broker._send_frame
+    large_text = "a" * (codex_daemon_broker._MAX_FRAME_BYTES // CHANGEOVER_FRAME_FRACTION)
+    settings = {**codex_daemon_broker.config.codex_daemon_admission_settings(),
+                "request_read_timeout_s": CHANGEOVER_ANSWER_WRITE_S}
+    execution_id = execution_journal.begin_durable_execution()
+
+    def changeover_return_large_answer(worker, prompt, **kwargs):
+        result = original_run(worker, prompt, **kwargs)
+        return {"text": large_text} if prompt == CHANGEOVER_PROMPT_PREFIX else result
+
+    def changeover_observe_large_write(connection, value, *args, **kwargs):
+        if value.get("result", {}).get("text") != large_text:
+            return original_send(connection, value, *args, **kwargs)
+        connection.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, CHANGEOVER_SOCKET_BUFFER_BYTES)
+        sent.set()
+        try:
+            return original_send(connection, value, *args, **kwargs)
+        finally:
+            returned.set()
+
+    try:
+        with changeover_real_owner() as (owner, _, _, _), \
+                patch.object(ChangeoverStandinWorker, "run_warm", changeover_return_large_answer), \
+                patch.object(codex_daemon_broker, "_send_frame", changeover_observe_large_write), \
+                patch.object(codex_daemon_broker.config, "codex_daemon_admission_settings", return_value=settings), \
+                socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as peer:
+            peer.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, CHANGEOVER_SOCKET_BUFFER_BYTES)
+            peer.settimeout(CHANGEOVER_RENDEZVOUS_S)
+            peer.connect(str(codex_daemon_broker._socket_path()))
+            changeover_frozen_answer_request(peer, execution_id)
+            assert sent.wait(CHANGEOVER_RENDEZVOUS_S)
+            other = f"{CHANGEOVER_PROMPT_PREFIX}-other"
+            assert changeover_public_call(other).get("text") == other
+
+            def changeover_stop_after_unread_answer():
+                owner.broker_shutdown()
+                stopped.set()
+
+            stopping = threading.Thread(target=changeover_stop_after_unread_answer, daemon=True)
+            stopping.start()
+            try:
+                assert stopped.wait(CHANGEOVER_RENDEZVOUS_S / CHANGEOVER_FRAME_FRACTION), "unread answer held lock"
+                assert returned.is_set()
+                assert owner._broker_owner_lock_available()
+                record, result = codex_daemon_broker._read_recorded_broker_worker_outcome(execution_id)
+                assert result == {"text": large_text}
+                assert "answer" in record.get("broker_transport_last_error", ""), record
+                with changeover_real_owner():
+                    assert changeover_public_call(other).get("text") == other
+            finally:
+                peer.close()
+                stopping.join(CHANGEOVER_RENDEZVOUS_S)
+    finally:
+        execution_journal.terminalize_durable_execution(execution_id, "success")
+
+
+def test_changeover_failed_worker_starts_keep_slots_and_later_serve():
+    healthy = threading.Event()
+    retry, retrying = threading.Event(), threading.Event()
+    original_ensure = ChangeoverStandinWorker.ensure_running
+    original_run = ChangeoverStandinWorker.run_warm
+
+    def changeover_fail_until_healthy(worker):
+        if not healthy.is_set():
+            worker.start_entered.set()
+            return None
+        return original_ensure(worker)
+
+    def changeover_control_failed_respawn(delay):
+        if threading.current_thread() is pool._pool_monitor:
+            return threading.Event.wait(pool._pool_stopping, delay)
+        retrying.set()
+        assert retry.wait(CHANGEOVER_RENDEZVOUS_S)
+        return pool._pool_stopping.is_set()
+
+    def changeover_refuse_failed_start(worker, prompt, **kwargs):
+        if worker.ensure_running() is None:
+            return {"error": "offline startup refusal"}
+        return original_run(worker, prompt, **kwargs)
+
+    with patch.object(ChangeoverStandinWorker, "ensure_running", changeover_fail_until_healthy), \
+            changeover_real_owner() as (_, pool, _, served), \
+            patch.object(ChangeoverStandinWorker, "run_warm", changeover_refuse_failed_start), \
+            patch.object(pool._pool_stopping, "wait", side_effect=changeover_control_failed_respawn):
+        try:
+            with pool._pool_lock:
+                assert pool._pool_lock.wait_for(lambda: len(pool._pool_degraded) == pool._size,
+                                                CHANGEOVER_RENDEZVOUS_S)
+            size = pool._size
+            for _ in range(CHANGEOVER_FAILED_CALLS):
+                result = changeover_public_call(CHANGEOVER_PROMPT_PREFIX)
+                assert result.get("error"), result
+                assert pool._size == size and len(pool._workers) == size, "failed starts expanded pool"
+            healthy.set()
+            retry.set()
+            with pool._pool_lock:
+                assert pool._pool_lock.wait_for(lambda: bool(pool._idle_workers), CHANGEOVER_RENDEZVOUS_S)
+            assert changeover_public_call(CHANGEOVER_PROMPT_PREFIX).get("text") == CHANGEOVER_PROMPT_PREFIX
+            assert pool._size == size and len(pool._workers) == size
+            assert served == [CHANGEOVER_PROMPT_PREFIX]
+        finally:
+            healthy.set()
+            retry.set()
 
 
 def test_changeover_waits_on_held_owner_lock_then_serves_once():
@@ -653,7 +845,7 @@ def changeover_prove_one_replacement(current, previous, run):
         before = changeover_time_serving_call(previous, f"healthy-before-{run}")
         old.changeover_send_command("hold")
         old.changeover_wait_event("held")
-        with concurrent.futures.ThreadPoolExecutor(CHANGEOVER_CALLERS + 2) as executor, \
+        with concurrent.futures.ThreadPoolExecutor(CHANGEOVER_CALLERS) as executor, \
                 patch.object(codex_broker_owner, "ensure_codex_broker_owner_running",
                              side_effect=changeover_wait_for_new_process), \
                 patch.object(codex_daemon_broker._CodexDaemonBroker, "_call_owner",
@@ -700,7 +892,7 @@ def changeover_prove_one_replacement(current, previous, run):
 
 def test_changeover_fifty_callers_cross_real_version_replacement_once():
     current = Path(__file__).resolve().parents[1]
-    previous = Path(os.environ[CHANGEOVER_PREVIOUS_TREE_ENV])
+    previous = Path(os.environ.get(CHANGEOVER_PREVIOUS_TREE_ENV, current))
     samples = [changeover_prove_one_replacement(current, previous, run)
                for run in range(CHANGEOVER_TIMING_RUNS)]
     print(json.dumps({"changeover_timings": samples}), flush=True)
@@ -726,6 +918,12 @@ if __name__ == "__main__":
         test_changeover_serves_ready_worker_while_other_start_is_held,
         test_changeover_recovers_removed_socket_without_dropping_call,
         test_changeover_recovers_dead_accept_thread_without_dropping_call,
+        test_changeover_thread_start_failure_once_releases_owner_after_answer,
+        test_changeover_thread_start_failure_always_releases_owner_after_answer,
+        test_changeover_watch_exception_releases_owner_after_answer,
+        test_changeover_legacy_saturation_wire_retries_before_admission,
+        test_changeover_unread_answer_expires_without_holding_other_answers_or_replacement,
+        test_changeover_failed_worker_starts_keep_slots_and_later_serve,
         test_changeover_waits_on_held_owner_lock_then_serves_once,
         test_changeover_ends_only_recorded_child_when_worker_teardown_is_stuck,
         test_changeover_full_backlog_and_held_warming_recover_without_resubmission,

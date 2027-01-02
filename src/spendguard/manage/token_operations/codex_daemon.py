@@ -1106,8 +1106,12 @@ class _CodexDaemonPool:
         return result
 
     def _pool_may_expand_checkout(self, attempted_workers):
-        return not self._pool_warming and not any(
+        return not self._pool_has_pending_starts() and not any(
             id(candidate) not in attempted_workers for candidate in self._idle_workers)
+
+    def _pool_has_pending_starts(self):
+        return (self._pool_warming or self._pool_degraded
+                or any(recovery.is_alive() for recovery in self._pool_recoveries))
 
     def _pool_finish_expired_lease(self, worker, completed, idle_s):
         """Retain the exclusive slot until the timed-out call returns or stops progressing."""

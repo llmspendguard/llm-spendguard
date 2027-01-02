@@ -508,6 +508,21 @@ def _send_frame(connection, value, deadline=None):
     _broker_write_payload(connection, _FRAME_HEADER.pack(len(payload)) + payload, deadline)
 
 
+def _broker_send_reply(connection, value, execution, response_deadline=None):
+    """A frozen reader cannot retain a completed call's handler indefinitely."""
+    timeout = config.codex_daemon_admission_settings()["request_read_timeout_s"]
+    if response_deadline is not None:
+        timeout = min(timeout, max(0.0, response_deadline - time.monotonic()))
+    try:
+        connection.settimeout(timeout)
+        _send_frame(connection, value)
+    except (OSError, ConnectionError) as exc:
+        if execution.get("id"):
+            _record_admitted_broker_worker_evidence(
+                execution["id"], root=execution.get("root"),
+                transport_error=f"codex broker answer delivery failed: {type(exc).__name__}: {exc}")
+
+
 class _CodexDaemonBroker:
     """Bound-method facade preserving the codex_daemon module API while sharing one host owner."""
 
@@ -691,7 +706,7 @@ class _CodexDaemonBroker:
             identity = _broker_socket_identity(path)
             if identity is not None and identity != self._socket_identity:
                 return False
-            listener = None
+            listener, previous = None, self._listener
             try:
                 if identity is not None:
                     path.unlink()
@@ -699,27 +714,37 @@ class _CodexDaemonBroker:
                 listener.bind(str(path))
                 listener.listen()
                 listener.settimeout(_MISSING_SOCKET_CACHE_TTL_S)
-                previous, self._listener = self._listener, listener
+                self._listener = listener
                 self._socket_identity = _broker_socket_identity(path)
                 self._serve_thread = threading.Thread(target=self._serve_connections, daemon=True)
                 self._serve_thread.start()
-                previous.close()
                 return True
-            except OSError as exc:
+            except BaseException:
                 if listener is not None:
                     listener.close()
-                config.warn_once(f"[spendguard] codex broker endpoint repair failed: {exc}")
-                return False
+                raise
+            finally:
+                previous.close()
 
     def _broker_watch_endpoint(self):
+        try:
+            self._broker_watch_serving_endpoint()
+        except BaseException as exc:
+            config.warn_once(f"[spendguard] codex broker endpoint watch failed; draining owner: {exc}")
+        finally:
+            # Even an unexpected watch/repair failure must reach the owner loop.
+            if not self._stopping.is_set():
+                self._endpoint_failed.set()
+
+    def _broker_watch_serving_endpoint(self):
         interval = min(_MISSING_SOCKET_CACHE_TTL_S, config.codex_daemon_pool_settings()["health_interval_s"])
         while not self._stopping.wait(interval):
             if not self._broker_endpoint_answers() and not self._broker_repair_endpoint():
-                self._endpoint_failed.set()
                 return
 
     def _serve_one(self, connection):
         from . import execution_journal
+        execution = {}
         with contextlib.closing(connection):
             try:
                 read_timeout = config.codex_daemon_admission_settings()["request_read_timeout_s"]
@@ -746,24 +771,19 @@ class _CodexDaemonBroker:
                     result = self._broker_status_with_pending_update(result)
                 task_deadlines = kwargs.get("task_deadlines")
                 response_deadline = task_deadlines.execution_deadline if task_deadlines is not None else None
-                connection.settimeout(read_timeout)
-                if response_deadline is not None:
-                    connection.settimeout(max(0.0, response_deadline - time.monotonic()))
-                _send_frame(connection, {"version": _PROTOCOL_VERSION, "result": result})
+                _broker_send_reply(connection, {"version": _PROTOCOL_VERSION, "result": result},
+                                   execution, response_deadline)
             except execution_journal.DurableExecutionPersistenceError as exc:
-                connection.settimeout(config.codex_daemon_admission_settings()["request_read_timeout_s"])
-                _send_frame(connection, {"version": _PROTOCOL_VERSION, "persistence_error": str(exc)})
+                _broker_send_reply(connection, {"version": _PROTOCOL_VERSION, "persistence_error": str(exc)}, {})
             except ValueError as exc:
-                connection.settimeout(config.codex_daemon_admission_settings()["request_read_timeout_s"])
-                _send_frame(connection, {"version": _PROTOCOL_VERSION,
-                                         "result": {"error": f"codex broker invalid request refused: {exc}"}})
+                _broker_send_reply(connection, {"version": _PROTOCOL_VERSION,
+                    "result": {"error": f"codex broker invalid request refused: {exc}"}}, execution)
             except Exception as exc:
                 config.warn_once("[spendguard] codex daemon broker: request failed (%s); refusing request"
                                  % str(exc)[:160])
                 try:
-                    connection.settimeout(config.codex_daemon_admission_settings()["request_read_timeout_s"])
-                    _send_frame(connection, {"version": _PROTOCOL_VERSION,
-                                            "result": {"error": f"codex broker request refused: {exc}"}})
+                    _broker_send_reply(connection, {"version": _PROTOCOL_VERSION,
+                        "result": {"error": f"codex broker request refused: {exc}"}}, execution)
                 except Exception:
                     pass
             finally:
