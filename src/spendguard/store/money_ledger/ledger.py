@@ -1004,10 +1004,13 @@ class SpendLedger:
         row = self._conn.execute("SELECT * FROM spend_events WHERE id=?", (eid,)).fetchone()
         if not row:
             raise ValueError(f"no spend event {eid!r}")
+        money_columns = (*USD_COLS, API_PRICE_ESTIMATE_COLUMN)
         if delta:
             row = self.effective_spend_event(eid)
             overrides = self._replace_price_estimate(row, overrides or {})
-            if not overrides or all(str(row[k]) == str(v) for k, v in overrides.items()):
+            # "0.0000" and "0" are the same amount, and an unchanged amount needs no correction.
+            if all(to_dec(row[k]) == to_dec(v) if k in money_columns else str(row[k]) == str(v)
+                   for k, v in overrides.items()):
                 return eid
         ev = {k: row[k] for k in self._cols}
         for jc in _JSON_COLS:                                 # deserialise so record_event() re-serialises cleanly
@@ -1019,7 +1022,6 @@ class SpendLedger:
         for k in ("id", "row_hash", "prev_hash", "status", "locked", "locked_at", "lock_reason",
                   "revision", "ts_utc", "occurred_at", "recorded_at", "day", "period", "dedup_key"):
             ev.pop(k, None)
-        money_columns = (*USD_COLS, API_PRICE_ESTIMATE_COLUMN)
         if negate:
             for c in money_columns:
                 ev[c] = str(-to_dec(row[c]))

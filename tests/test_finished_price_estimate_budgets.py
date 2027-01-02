@@ -119,8 +119,13 @@ def completed_estimate_budget_scope(scope, *, locked=False):
     revised = budget._ledger().get(rows[0][0])
     if locked:
         computed = float(ledger.budget_effective_event_amount(rows[0][0]))
+        def recorded_events():
+            with resolve__ledger_read_connection(path=ledger.db_path) as connection:
+                return connection.execute("SELECT COUNT(*) FROM spend_events").fetchone()[0]
+        events = recorded_events()
         budget_unpriced.reprice_unpriced(MODEL, apply=True)
         assert float(ledger.budget_effective_event_amount(rows[0][0])) == computed
+        assert recorded_events() == events, 'repricing to the same amount must not add a correction'
         billed = computed / CAP_MULTIPLIER
         ledger.adjust(rows[0][0], {'realtime_usd': str(billed), 'cost_basis': 'billed'},
                       actor='offline-proof', reason='provider bill replaces computed price')
