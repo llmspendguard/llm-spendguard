@@ -19,6 +19,7 @@ REVERIFIED_TARGETS = {'gemini-3.8-flash', 'gemini-4-neon'}
 def test_retired_successor_and_history():
     evidence = json.loads(EVIDENCE.read_text())
     after = model_catalog.catalog_seed_document()['models']
+    approved = json.loads((FIXTURES / 'approved_successor_answers_20270101.json').read_text())['answers']
     dispute_evidence = evidence['target_prices']['gemini-3.8-flash']
     assert dispute_evidence['two_sources_agree'] is False
     assert after['gemini-3.8-flash']['price_error'] is None
@@ -31,7 +32,9 @@ def test_retired_successor_and_history():
                            newer_status['shutdown_date'] <= current['as_of'] and
                            current.get('successor', {}).get('id') == vendor_target
                            else item['current_target_live_id'])
-        if current.get('retired_alias_of') == expected_target:
+        # Owner-approved January decisions supersede the December retirement fixture, not its historical rates.
+        expected_target = approved[model_id].get('successor', {}).get('id', expected_target)
+        if current.get('retired_alias_of') == expected_target and not current.get('availability'):
             assert 'successor' not in current, model_id
         else:
             assert current.get('successor', {}).get('id') == expected_target, model_id

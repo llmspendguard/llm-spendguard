@@ -585,7 +585,7 @@ def test_estimate_declares_missing_key_protection_and_unserved_model(folder):
     assert estimate["runnable"] is False and "protected" in estimate["unavailable_reason"]
     with patch.object(reliability.config, "shed_lanes", return_value=set()), \
             patch("spendguard.store.reference_data.route_lane_base", return_value=STANDIN_MODEL), \
-            patch("spendguard.store.reference_data.resolve_lane_unserved_ids",
+            patch("spendguard.store.reference_data.reference_data_accessors.resolve_lane_unserved_ids",
                   return_value=[STANDIN_MODEL]):
         estimate = distribution.estimate_acceptance_row(lane, promises[lane["promise"]])
     assert estimate["runnable"] is False and "unserved" in estimate["unavailable_reason"], estimate
@@ -596,7 +596,9 @@ def test_estimate_follows_the_listed_successor_of_an_unserved_lane_model(folder)
     from spendguard.analyze.measurement import reliability
     from spendguard.store.reference_data import model_catalog, reference_data_accessors
     retired, record = next((name, record) for name, record in model_catalog.all_records().items()
-                           if (record.get("successor") or {}).get("scope") == model_catalog.CATALOG_PLAN_LANE_SUCCESSOR_SCOPE)
+                           if (record.get("successor") or {}).get("scope") == model_catalog.CATALOG_PLAN_LANE_SUCCESSOR_SCOPE
+                           and record.get("provider") == "gemini")
+    retired = record.get("metered_id") or retired.split("/", 1)[-1]
     successor = record["successor"]["id"]
     promises = {promise.id: promise for promise in distribution.load_acceptance_promises()}
     rows = [row for row in distribution.acceptance_rows(distribution.RELEASE_ACCEPTANCE_BEFORE_PUBLISH)

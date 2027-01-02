@@ -47,7 +47,7 @@ from .budget_ledger_access import (
 def _record_spend_event(provider, model, kind, cost, *, conv_id="", basis="", intent="", actor="", key_fp="",
                         chain="", project="", occurred_at=None, in_tok=0, out_tok=0, cache_read_tok=0,
                         cache_write_tok=0, reasoning_tok=0, source="gate", dedup_suffix="", invoice_id="", dedup_key=None,
-                        maintenance_ledger=None, posting_metadata=None):
+                        maintenance_ledger=None, posting_metadata=None, price_basis=None):
     """THE write for a live charge → `spend_events`, the single money-of-record, through the ONE shared mapping
     (charge_to_event). Every budget writer records through here; there is no second ledger, and — since the
     cutover — no `charges` fallback behind it, so a dropped write is a dropped charge. The ledger connection
@@ -60,6 +60,11 @@ def _record_spend_event(provider, model, kind, cost, *, conv_id="", basis="", in
         from ...ledger import live_dedup_key
         ev = charge_to_event(provider, model, kind, cost, conv_id=conv_id, basis=basis,
                              intent=intent, actor=actor, key_fp=key_fp, chain=chain)
+        if price_basis:
+            ev.pop("kind", None)
+            ev.pop("usd", None)
+            ev.update(cost_type=_KIND_TO_EVENT.get(kind, (kind, 0))[0], cost_basis="price_estimate",
+                      api_estimate_usd=cost, price_basis=price_basis, billed=0)
         # Gate-only interpreter provenance. Captured as a LOCAL and handed to the ledger writer as an explicit
         # argument — never set as a key of `ev`, so the username-bearing path never enters the diagnostic reads
         # of `ev` (stderr capture-gap log, rate-provenance warning). record_event writes it straight to the column.
@@ -157,7 +162,7 @@ def is_reading_history():
 
 
 def record_charge(provider, model, kind, cost, project=None, conv_id=None, basis=None,
-           intent=None, actor=None, in_tok=None, out_tok=None, reasoning_tok=None):
+           intent=None, actor=None, in_tok=None, out_tok=None, reasoning_tok=None, price_basis=None):
     """Write one charge. `basis` says WHAT KIND of number it is (estimate · billed · assumed · reconstructed) —
     known for certain by the writer, unknowable by the reader, and the thing that makes a displayed figure
     honest. Blank on legacy rows, which read as 'unlabelled' rather than being silently called billed.
@@ -196,7 +201,7 @@ def record_charge(provider, model, kind, cost, project=None, conv_id=None, basis
     return _record_spend_event(provider, model, kind, float(cost), conv_id=conv or "", basis=basis or "",
                         intent=(intent or "")[:120], actor=(actor or "")[:120], key_fp=fp, chain=chain,
                         project=proj or "", occurred_at=now, source="gate", in_tok=in_tok, out_tok=out_tok,
-                        reasoning_tok=reasoning_tok)
+                        reasoning_tok=reasoning_tok, price_basis=price_basis)
 
 
 def record_rejected_provider_call_event(provider, model, failure_kind, status_code, *, intent=None,
@@ -629,7 +634,8 @@ def _first_budget_breach(daily, monthly, pending, kind="llm"):
 
 @bind_ledger_query_deadline
 @budget_projection_snapshot
-def spent_since(day, project=None, conv=None, *, deadline_s=config.LEDGER_QUERY_DEADLINE_S, read_only=False):
+def spent_since(day, project=None, conv=None, *, deadline_s=config.LEDGER_QUERY_DEADLINE_S, read_only=False,
+                include_estimates=False):
     """Gate-recorded workload $ since `day` — the LLM cap's number, now read from spend_events via the single
     `_COUNTABLE` filter (batch+realtime, excluding meta / reconciliation / voided-impossible / reconstructed).
     `deadline_s` optionally bounds this aggregate by a relative wall-clock duration; expiry raises
@@ -651,7 +657,8 @@ def spent_since(day, project=None, conv=None, *, deadline_s=config.LEDGER_QUERY_
     if conv is not None:
         where["conv_id"] = str(conv)
     spend_ledger = _ledger()
-    spend_total = float(spend_ledger.spent_dec(since=day, where=where or None, deadline_s=deadline_s))
+    spend_total = float(spend_ledger.spent_dec(since=day, where=where or None, deadline_s=deadline_s,
+                                             **({"include_estimates": True} if include_estimates else {})))
     return _with_unfinished_calls(spend_ledger, spend_total, day, project)
 
 
@@ -925,9 +932,9 @@ from .budget_true_down import (  # noqa: F401  (compat re-exports: resolver lamb
 
 
 # ── spendguard's own advisor LLM use (segregated: own cap, own line, excluded from workload) ──
-def record_meta(provider, model, cost):
+def record_meta(provider, model, cost, **observations):
     # spendguard's OWN spend → the llm-spendguard project, kept distinct by kind='meta' (NOT a separate project tag).
-    record_charge(provider, model, "meta", cost, project="llm-spendguard")
+    return record_charge(provider, model, "meta", cost, project="llm-spendguard", **observations)
 
 
 def record_external_cost(provider, service, cost, conv_id=None, intent=None, actor=None, project=None):
@@ -970,11 +977,17 @@ def external_exceeded(pending=0.0):
 
 
 @budget_projection_snapshot
-def meta_spent_since(day):
+def meta_spent_since(day, *, include_estimates=False):
     """spendguard's OWN (meta) spend since `day` — the is_meta rows, on their own cap line. Read from
     spend_events via meta_dec (excludes voided/reversed; a meta row is never quarantine/unpriced)."""
     meta_ledger = _ledger()
-    return _with_unfinished_calls(meta_ledger, float(meta_ledger.meta_dec(since=day)), day, selects=_is_meta_call)
+    measured = float(meta_ledger.meta_dec(since=day, include_estimates=include_estimates))
+    from spendguard.store.spend_search.ledger_read_contracts import (
+        MeasuredSpendTotal, attach_unfinished_exposure, unfinished_exposure_of)
+    result = _with_unfinished_calls(meta_ledger, MeasuredSpendTotal(measured), day, selects=_is_meta_call)
+    result = attach_unfinished_exposure(result, unfinished_exposure_of(result))
+    result.completed_price_estimate_usd = float(meta_ledger.meta_dec(since=day, include_estimates=True)) - measured
+    return result
 
 
 def meta_spent_today():
@@ -993,7 +1006,7 @@ def meta_exceeded(pending=0.0):
     if cap is None:
         return None
     unfinished = unfinished_exposure_of(measured)
-    spent = measured + unfinished.estimated_usd + pending
+    spent = measured + getattr(measured, "completed_price_estimate_usd", 0) + unfinished.estimated_usd + pending
     require_finite_budget_value(spent)
     if spent > cap:
         breach = BudgetBreach(("meta", cap, spent))
@@ -1143,11 +1156,12 @@ def exceeded(pending=0.0, kind="llm", *, deadline_s=config.LEDGER_QUERY_DEADLINE
     the dashboard/report; the compute portion is enforced/alerted via resources.compute_exceeded().
     An unfinished call counts at its conservative upper bound; it never refuses a call by itself."""
     if deadline_s is None:
-        sd, sm = spent_today(), spent_month()
+        sd = spent_since(_utc().strftime("%Y-%m-%d"), include_estimates=True, deadline_s=None)
+        sm = spent_since(_utc().strftime("%Y-%m-01"), include_estimates=True, deadline_s=None)
     else:
         expires = time.monotonic() + deadline_s
-        sd = spent_since(_utc().strftime("%Y-%m-%d"), deadline_s=expires - time.monotonic())
-        sm = spent_since(_utc().strftime("%Y-%m-01"), deadline_s=expires - time.monotonic())
+        sd = spent_since(_utc().strftime("%Y-%m-%d"), deadline_s=expires - time.monotonic(), include_estimates=True)
+        sm = spent_since(_utc().strftime("%Y-%m-01"), deadline_s=expires - time.monotonic(), include_estimates=True)
     return _first_budget_breach(sd, sm, pending, kind)
 
 

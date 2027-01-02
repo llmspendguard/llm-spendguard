@@ -17,7 +17,7 @@ from spendguard.manage.routing import lane_balance
 from spendguard.manage.token_operations import dispatch
 from spendguard.generate.execution import execution_accessors
 from spendguard.store.reference_data import reference_data_accessors
-from test_bulk_data_driven_width import StandInPlan
+from test_bulk_data_driven_width import StandInPlan, BULK_WIDTH_PRICING_PROVIDER
 
 
 WORKER_COUNT = 4
@@ -85,7 +85,7 @@ def run_lost_worker_fan(*, worker_count=WORKER_COUNT, task_count=TASK_COUNT,
         stack.enter_context(patch.object(dispatch, "lane_free", return_value=worker_count))
         stack.enter_context(patch.object(dispatch, "acquire_or_none", side_effect=plan.acquire))
         stack.enter_context(patch.object(dispatch, "release", side_effect=plan.release))
-        stack.enter_context(patch.object(reference_data_accessors, "resolve_lane_provider", return_value="provider"))
+        stack.enter_context(patch.object(reference_data_accessors, "resolve_lane_provider", return_value=BULK_WIDTH_PRICING_PROVIDER))
         stack.enter_context(patch.object(execution_accessors, "resolve__lane_cooling", return_value=False))
         stack.enter_context(patch.object(execution_accessors, "resolve_call",
                                    side_effect=plan.call if paid else lane_reply))

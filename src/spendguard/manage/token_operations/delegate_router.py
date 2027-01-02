@@ -355,17 +355,19 @@ def _estimate_route(task, files, classification, intent):
     if not model or not spec:
         return {"error": f"configured plan {plan!r} has no runnable lane/model"}
     model, notice = lane_balance.resolve_delegate_served_model(spec["provider"], model, plan)
+    if notice and notice.get("error"):
+        return {"error": notice["error"], "model": model, "substitution_notice": notice}
     in_tok, out_tok, out_basis = _estimated_tokens(task, files, spec["provider"], model, intent)
     try:
-        est_value = float(pricing.realtime_cost(model, in_tok, out_tok, provider=spec["provider"]) or 0)
-    except (KeyError, TypeError, ValueError):
-        return {"error": f"configured model {model!r} is unpriced; cannot produce an honest estimate",
-                "model": model, "substitution_notice": notice}
+        est_value, price_basis = pricing.estimated_model_token_cost(model, spec["provider"], in_tok, out_tok)
+    except pricing.PriceUnknownError:
+        est_value = None
+        price_basis = "price not known: no priced current model of this kind in the catalogue; plan execution remains available"
     ratio = _measured_claude_overage_ratio()
     return {"plan": plan, "model": model, "substitution_notice": notice,
             "input_tokens": in_tok, "output_tokens": out_tok,
-            "output_basis": out_basis, "real_api_usd": 0.0, "est_value_usd": est_value,
-            "saved_overage_usd": (est_value * ratio if ratio is not None else None),
+            "output_basis": out_basis, "price_basis": price_basis, "real_api_usd": 0.0, "est_value_usd": est_value,
+            "saved_overage_usd": (est_value * ratio if ratio is not None and est_value is not None else None),
             "saved_overage_basis": "ledger counterfactual" if ratio is not None else "unavailable"}
 
 
@@ -536,26 +538,25 @@ def _served_delegate_model_value(execution, estimate, provider, input_tokens, ou
     An executor that reports its model does so as ``served_model``; None there means its CLI did not name one.
     """
     requested_model = estimate["model"]
-    served_model = execution.get("served_model", requested_model)
+    served_model = execution.get("served_model", execution.get("model", requested_model))
     note = ""
     if served_model != requested_model:
         note = f"; requested {requested_model}, which the executor did not run"
     model = served_model or requested_model
     try:
-        value = pricing.realtime_cost(model, input_tokens, output_tokens, provider=provider)
-        basis = None
-    except pricing.PriceUnknownError:
         value, basis = pricing.estimated_model_token_cost(model, provider, input_tokens, output_tokens)
+    except pricing.PriceUnknownError:
+        value, basis = None, estimate.get("price_basis") or "price not known"
     if basis:
         note += f"; {basis}"
-    return served_model or DELEGATE_MODEL_NOT_REPORTED, float(value or 0), note
+    return served_model or DELEGATE_MODEL_NOT_REPORTED, float(value) if value is not None else None, note
 
 
 def _assemble_delegate_execution_result(execution, *, result, classification, estimate, intent, changed_files,
                                         max_lines=None):
     """Validate one execution and assemble the established inline delegate result shape."""
     max_lines = _delegate_result_line_limit(max_lines)
-    result = {**result, "max_lines": max_lines}
+    result = {**result, "max_lines": max_lines, **_delegate_executed_model_disclosure(execution, estimate, result)}
     rejection = validate_delegate_execution_result(
         execution, classification=classification, estimate=estimate)
     if rejection:
@@ -580,7 +581,7 @@ def _assemble_delegate_execution_result(execution, *, result, classification, es
     from spendguard.store.spend_search.ledger_read_accessors import resolve_ledger_evidence_persistence_scope as ledger_evidence_persistence_scope
     with ledger_evidence_persistence_scope():
         ratio = _measured_claude_overage_ratio()
-        avoided = actual_value * ratio if ratio is not None else None
+        avoided = actual_value * ratio if ratio is not None and actual_value is not None else None
         guard.record_decision(intent=intent, requested_model="claude-overage", chosen_model=served_model,
                               counterfactual_usd=avoided or 0, actual_usd=actual_api,
                               saved_usd=max(0, (avoided or 0) - actual_api),
@@ -608,6 +609,18 @@ def _assemble_delegate_execution_result(execution, *, result, classification, es
                                           "signals": degraded_signal_lines,
                                           "degraded_tools": degraded_tool_payloads}]
     return completed_result
+
+
+def _delegate_executed_model_disclosure(execution, estimate, result):
+    """Replace a planned substitution claim with the executor's reported identity."""
+    notice = result.get("substitution_notice")
+    if not notice:
+        return {}
+    served = execution.get("served_model", execution.get("model")) or DELEGATE_MODEL_NOT_REPORTED
+    return {"substitution_notice": {**notice, "model_used": served,
+            "planned_model": estimate["model"],
+            "execution_basis": "model reported by executor" if served != DELEGATE_MODEL_NOT_REPORTED else
+            "executor did not report the model; actual model is unknown"}}
 
 
 def _run_delegate_job_to_completion(job_id, plan, prompt, model, timeout, cwd, dirty_before, *,
@@ -802,6 +815,44 @@ def delegate_task(task, files=None, intent=None, provider="auto", execute=False,
         changed_files=changed_files, max_lines=max_lines)
 
 
+def _execute_delegate_cli_request(args, files):
+    """Select inline estimation, one-shot execution, or durable agentic handoff."""
+    classification = {}
+    if args.yes and not args.estimate:
+        classification = classify_task(args.task, files=files, provider=args.provider)
+        if classification.get("kind") == "agentic":
+            started = start_delegate_job(args.task, files=files, intent=args.intent, provider=args.provider,
+                                         cwd=args.cwd, timeout=args.timeout, warm=args.warm, detached=True,
+                                         max_lines=args.max_lines)
+            result = (wait_for_delegate_job_handoff(started["job_id"])
+                      if started.get("state") == "running" else started)
+        else:
+            result = delegate_task(args.task, files=files, intent=args.intent, provider=args.provider,
+                                   execute=True, timeout=args.timeout, cwd=args.cwd, warm=args.warm,
+                                   max_lines=args.max_lines)
+    else:
+        result = delegate_task(args.task, files=files, intent=args.intent, provider=args.provider,
+                               execute=False, timeout=args.timeout, cwd=args.cwd, warm=args.warm,
+                               max_lines=args.max_lines)
+    return result, classification
+
+
+def _delegate_executed_model_line(receipt, estimate):
+    """Name the executor's actual identity before its answer, retaining a changed plan."""
+    planned = estimate.get("model")
+    actual = receipt.get("model") or DELEGATE_MODEL_NOT_REPORTED
+    suffix = f" (planned {planned})" if planned and planned != actual else ""
+    return f"model: {actual}{suffix}"
+
+
+def _print_delegate_execution_identity(result, estimate, release_warning, diagnostic_stream):
+    """Publish actual execution identity before ancillary release diagnostics."""
+    if result["status"] == "executed":
+        print(_delegate_executed_model_line(result["receipt"], estimate), file=diagnostic_stream)
+    if release_warning:
+        print(release_warning, file=diagnostic_stream)
+
+
 def delegate_cli(argv=None):
     import argparse
     from spendguard.platform import platform_accessors as _platform_accessors
@@ -883,28 +934,14 @@ def delegate_cli(argv=None):
     if not args.task:
         parser.error("task is required unless --collect, --status, --recover or --cancel/--kill is supplied")
     release_warning = _delegate_release_state_warning()
-    if release_warning:
-        print(release_warning, file=diagnostic_stream)
     files = [p for p in (args.files or "").split(",") if p]
-    classification = {}
-    if args.yes and not args.estimate:
-        classification = classify_task(args.task, files=files, provider=args.provider)
-        if classification.get("kind") == "agentic":
-            started = start_delegate_job(args.task, files=files, intent=args.intent, provider=args.provider,
-                                         cwd=args.cwd, timeout=args.timeout, warm=args.warm, detached=True,
-                                         max_lines=args.max_lines)
-            result = (wait_for_delegate_job_handoff(started["job_id"])
-                      if started.get("state") == "running" else started)
-        else:
-            result = delegate_task(args.task, files=files, intent=args.intent, provider=args.provider,
-                                   execute=True, timeout=args.timeout, cwd=args.cwd, warm=args.warm,
-                                   max_lines=args.max_lines)
-    else:
-        result = delegate_task(args.task, files=files, intent=args.intent, provider=args.provider,
-                               execute=False, timeout=args.timeout, cwd=args.cwd, warm=args.warm,
-                               max_lines=args.max_lines)
+    result, classification = _execute_delegate_cli_request(args, files)
     classification = result.get("classification") or classification
     estimate = result.get("estimate") or {}
+    if args.json:
+        print(json.dumps(result, indent=2, sort_keys=True))
+        return 0 if result["status"] in ("estimate", "executed", "running") else 2
+    _print_delegate_execution_identity(result, estimate, release_warning, diagnostic_stream)
     if result["status"] != "executed":
         print(f"classification: {classification.get('kind', 'error')}"
               f"{(' → ' + str(classification.get('provider'))) if classification.get('provider') else ''}"
@@ -912,17 +949,21 @@ def delegate_cli(argv=None):
     if result["status"] == "estimate" and estimate and not estimate.get("error"):
         saved = (f"~${estimate['saved_overage_usd']:.4f}" if estimate.get("saved_overage_usd") is not None
                  else "unavailable (no measured ledger rate)")
+        value = f"${estimate['est_value_usd']:.4f}" if estimate.get("est_value_usd") is not None else "not known"
+        basis = f" ({estimate['price_basis']})" if estimate.get("price_basis") else ""
         print(f"route: {estimate['plan']} ({estimate['model']})  ::  real API $0.0000  ::  "
-              f"est-value ${estimate['est_value_usd']:.4f} on plan  ::  saved {saved} vs Claude overage", file=diagnostic_stream)
+              f"est-value {value} on plan{basis}  ::  saved {saved} vs Claude overage", file=diagnostic_stream)
     if result["status"] == "executed":
+        receipt = result["receipt"]
         print(result["execution"]["text"])
         receipt = result["receipt"]
         saved = (f"~${receipt['saved_overage_usd']:.4f}" if receipt["saved_overage_usd"] is not None
                  else "unavailable")
         real_total = receipt["real_api_usd"] + receipt["subscription_usd"]
+        value = f"${receipt['est_value_usd']:.4f}" if receipt.get("est_value_usd") is not None else "not known"
         print(f"Real ${real_total:.4f} = ${receipt['real_api_usd']:.4f} codex API/overage + "
               f"${receipt['subscription_usd']:.4f} Subscription ({receipt['plan']})  ::  "
-              f"Est sub value ${receipt['est_value_usd']:.4f}  ::  Saved vs Anthropic-overage {saved}", file=diagnostic_stream)
+              f"Est sub value {value}  ::  Saved vs Anthropic-overage {saved}", file=diagnostic_stream)
     elif result["status"] in ("refused", "error"):
         execution = result.get("execution")
         execution_error = execution.get("error") if isinstance(execution, dict) else None

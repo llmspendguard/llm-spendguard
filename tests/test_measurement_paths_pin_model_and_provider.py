@@ -28,7 +28,7 @@ _B_PINS = [
 ]
 # C: (file, enclosing-func, callee-name, required kw present — any value). realtime_cost must receive provider=.
 _C_PROVIDER = [
-    ("manage/admission/gate.py", "_rt_precheck", "realtime_cost"),
+    ("manage/admission/gate.py", "_rt_precheck", "estimated_model_token_cost"),
     ("generate/execution/adapters.py", "_call_once", "realtime_cost"),
     ("analyze/measurement/experiment.py", "_call", "realtime_cost"),
 ]

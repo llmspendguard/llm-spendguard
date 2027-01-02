@@ -52,7 +52,7 @@ def test_gemini_verified_helium_is_one_model_with_two_spellings():
 
 
 def test_gemini_flash_successor_is_plan_only_and_metered_flash_stays_flash():
-    record = model_catalog.catalog_seed_document()["models"][FLASH]
+    record = model_catalog.model_record(FLASH, route="gemini")
     assert record["successor"]["id"] == HELIUM
     assert record["successor"]["scope"] == "plan_lane"
     assert model_catalog.validate_catalog() == []
@@ -67,7 +67,7 @@ def test_gemini_flash_successor_is_plan_only_and_metered_flash_stays_flash():
             "gemini", f"{FLASH}-high", reason="not_served_on_lane", target_lane="gemini")
     assert chosen == f"{HELIUM}-high" and notice["model_used"] == chosen
     assert providers.metered_fallback_id("gemini", f"{FLASH}-high") == (FLASH, "high")
-    assert record["metered_id"] == FLASH
+    assert model_catalog.model_record(FLASH)["metered_id"] == FLASH
     assert record.get("retired_alias_of") is None
     sent = []
     def fake_metered(model, *args, **kwargs):

@@ -80,7 +80,7 @@ record_script_check(fails, "images_for without vision_model or model_for → rea
 # ── crossllm.ask_vision: estimate-first, budget gate, BudgetRefused is a deliberate stop ──
 adapters._load_image = lambda i: {"w": 1, "h": 1, "media_type": "image/png", "b64": "x", "data_uri": str(i)}
 adapters._image_input_tokens = lambda imgs, prov, raw: 10
-pricing.cost_or_unpriced = lambda *a, **k: 0.01              # 0.01 per vendor → 0.03 for the 3-vendor panel
+pricing.estimated_model_token_cost = lambda *a, **k: (0.01, None)  # same shared estimator as the text door
 
 _calls.clear()
 est = crossllm.ask_vision("label", IMG, VENDORS)

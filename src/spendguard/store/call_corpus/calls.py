@@ -739,6 +739,44 @@ def ledger_rows_opted_out():
     return config.is_explicit_true(os.getenv("SPENDGUARD_NO_LEDGER"))
 
 
+def _call_billed_price_observation(cost_basis, cost):
+    """Keep a rate estimate out of the routing audit's billed-money observation."""
+    return None if cost_basis == "price_estimate" else cost
+
+
+def _stamp_call_estimate_basis(connection, call_id, basis):
+    """Keep a cap-countable API estimate distinct from provider-priced money."""
+    if basis is not None:
+        connection.execute("UPDATE calls SET cost_basis=? WHERE id=?", (basis, call_id))
+
+
+@serialize_call_observation_mutation()
+def reprice_completed_call_estimates(model=None):
+    """Replace provisional cap amounts with the exact model's newly available rates.
+
+    The intent corpus owns its projection, including its integer money mirror.
+    Repricing changes that projection in place rather than booking another call.
+    A model still without a price keeps its original labelled estimate.
+    """
+    from ... import pricing
+    connection = _calls_db()
+    predicate = "cost_basis=?" + (" AND model=?" if model else "")
+    parameters = ("price_estimate", model) if model else ("price_estimate",)
+    for row in connection.execute(f"SELECT * FROM calls WHERE {predicate}", parameters).fetchall():
+        observation = dict(row)
+        try:
+            amount = pricing.realtime_cost(observation["model"], observation["in_tok"], observation["out_tok"],
+                                           provider=observation["provider"],
+                                           cached_in_tok=observation["cache_read_tok"] or 0,
+                                           cache_creation_tok=observation["cache_write_tok"] or 0)
+        except pricing.PriceUnknownError:
+            continue
+        connection.execute("UPDATE calls SET cost=?,cost_nano=?,cost_basis=? WHERE id=?",
+                           (amount, real_usd_to_nano_usd(amount), "estimate", observation["id"]))
+        _stamp_call_price_rates(connection, observation["id"], observation["model"], observation["kind"],
+                               observation["ts"], observation["in_tok"], observation["cache_write_tok"])
+
+
 @serialize_call_observation_mutation(capture_application_caller=True)
 def record_call(provider, model, kind, cost, in_tok=0, out_tok=0, latency=None,
            prompt=None, output=None, finish=None, intent=None, chain=None, who=None,
@@ -749,7 +787,7 @@ def record_call(provider, model, kind, cost, in_tok=0, out_tok=0, latency=None,
            cache_read_tok=None, cache_write_tok=None, routing_snapshot=None, request_schema=None,
            request_max_tokens=None, request_decomposition=None, input_cost_floor=None, partial_usage=False,
            effort_sent=None, effort_applied=None, effort_basis=None, effort_reason=None, reasoning_tokens=None,
-           in_tok_basis=None, prompt_consumption=None):
+           in_tok_basis=None, prompt_consumption=None, cost_basis=None):
     """Record one call's full outcome, success OR failure, and return call_id.
 
     Outcome failures never raise merely because the provider call failed;
@@ -894,6 +932,7 @@ def record_call(provider, model, kind, cost, in_tok=0, out_tok=0, latency=None,
                  effort_sent, effort_applied, effort_basis, effort_reason, reasoning_tokens,
                  in_tok_basis, prompt_consumption))
             _stamp_call_process_provenance(audit_connection, cid)
+            _stamp_call_estimate_basis(audit_connection, cid, cost_basis)
             _stamp_call_price_rates(audit_connection, cid, model, kind, ts,
                                     in_tok, cache_write_tok)
             routing_audit.insert_linked_decision(
@@ -906,8 +945,8 @@ def record_call(provider, model, kind, cost, in_tok=0, out_tok=0, latency=None,
                 requested_effort=effort,
                 chosen_model=served_model,
                 chosen_effort=effort,
-                counterfactual_usd=settlement_values[2],
-                actual_usd=settlement_values[2],
+                counterfactual_usd=_call_billed_price_observation(cost_basis, settlement_values[2]),
+                actual_usd=_call_billed_price_observation(cost_basis, settlement_values[2]),
                 saved_usd=0.0 if settlement_values[3] else None,
                 why=redirect_reason or routing_audit.DIRECT_ROUTING_REASON,
                 reason_class=(routing_snapshot or {}).get(
@@ -1618,3 +1657,5 @@ def _stamp_call_process_provenance(connection, call_id):
     connection.execute(
         "UPDATE calls SET pid=?, python_executable=?, spendguard_version=?, python_prefix=? WHERE id=?",
         (os.getpid(), sys.executable, release_version, sys.prefix, call_id))
+
+_call_corpus_accessors.set_reprice_completed_call_estimates_resolver(reprice_completed_call_estimates)

@@ -1,6 +1,7 @@
 from spendguard.domain_context_surface import install_domain_context_surface
 
 install_domain_context_surface(globals(), {
+    "lookup_moved_submission_audits": "spendguard.platform.submission_audit_catalog:lookup_moved_submission_audits",
     "sqlite_file_identity": "spendguard.platform.platform_accessors:sqlite_file_identity",
     "sqlite_file_identity_or_oserror": "spendguard.platform.platform_accessors:sqlite_file_identity_or_oserror",
     "sqlite_file_times": "spendguard.platform.platform_accessors:sqlite_file_times",

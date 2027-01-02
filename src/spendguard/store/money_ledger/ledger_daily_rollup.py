@@ -48,6 +48,7 @@ def initialize_spend_daily_rollup(connection, nano_columns):
                        f"day TEXT NOT NULL, grain_key TEXT NOT NULL, {dimensions}, {measures}, "
                        "event_count INTEGER NOT NULL, max_event_rowid INTEGER NOT NULL, "
                        "PRIMARY KEY(day,grain_key))")
+    missing_memo = _extend_daily_rollup_measures(connection, nano_columns) or missing_memo
     connection.execute(f"CREATE TABLE IF NOT EXISTS {ROLLUP_DAY_FINGERPRINT_TABLE} ("
                        "day TEXT PRIMARY KEY, fingerprint TEXT NOT NULL)")
 
@@ -63,6 +64,15 @@ def initialize_spend_daily_rollup(connection, nano_columns):
                        "(singleton,open_day,timezone,publishing) VALUES (1,NULL,NULL,0)")
     if missing_memo:
         connection.execute(f"UPDATE {ROLLUP_STATE_TABLE} SET open_day=NULL,timezone=NULL WHERE singleton=1")
+
+
+def _extend_daily_rollup_measures(connection, nano_columns):
+    """Invalidate the disposable projection when an additive money axis arrives."""
+    columns = {row[1] for row in connection.execute(f"PRAGMA table_info({SPEND_DAILY_ROLLUP_TABLE})")}
+    missing = set(nano_columns.values()) - columns
+    for column in missing:
+        connection.execute(f"ALTER TABLE {SPEND_DAILY_ROLLUP_TABLE} ADD COLUMN {column} TEXT")
+    return bool(missing)
 
 
 def read_closed_day_change_counter(connection):

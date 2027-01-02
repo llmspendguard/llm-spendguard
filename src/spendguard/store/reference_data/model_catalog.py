@@ -250,6 +250,11 @@ MODEL_CATALOG_COMPLETENESS_CONTRACT = {
     "successor.decided": ("date", "required"),
     "successor.basis": ("str", "required"),
     "successor.scope": ("str", "optional"),
+    "availability": ("dict", "optional"),
+    **{f"availability.{field}": ("str", "optional") for field in
+       ("state", "source", "checked", "shutdown", "reason", "kind", "route")},
+    "availability.answer_only": ("bool", "optional"),
+    "availability.conditional_successor": ("bool", "optional"),
     "vision": ("bool", "required"),
 }
 
@@ -266,6 +271,9 @@ for _catalog_batch_basis_group in ("rates", "long_rates"):
 
 REASONING_STYLES = ("param", "suffix", "thinking", "none")   # enum domain for reasoning.style (DATA_CONTRACT)
 CATALOG_PLAN_LANE_SUCCESSOR_SCOPE = "plan_lane"
+CATALOG_AVAILABILITY_STATES = frozenset((
+    "current", "offered_older", "shutdown_announced", "retired", "unlisted", "not_vendor", "not_confirmed_stopped"))
+CATALOG_OFFERED_AVAILABILITY_STATES = frozenset(("current", "offered_older", "shutdown_announced"))
 _REQUIRED_TOP = ("id", "provider")                            # a record must at least identify itself + its vendor
 _TRACKED_FIELDS = ("price", "price_intervals", "vision", "capabilities", "context_window", "output_ceiling", "default_output_tokens")
 CATALOG_DEFAULT_FACT_OWNERS = {
@@ -274,7 +282,7 @@ CATALOG_DEFAULT_FACT_OWNERS = {
     "reasoning": "server", "billing_exempt_reason": "server", "as_of": "server",
     "vision": "litellm", "capabilities": "litellm", "context_window": "litellm",
     "output_ceiling": "litellm", "default_output_tokens": "seed", "price": "price_author", "price_error": "price_author",
-    "price_intervals": "price_author", "successor": "seed", "capabilities.dispatch_id": "seed",
+    "price_intervals": "price_author", "successor": "seed", "availability": "seed", "capabilities.dispatch_id": "seed",
 }
 _CATALOG_MODEL_BEHAVIOR_FIELDS = ("output_ceiling", "default_output_tokens", "context_window", "reasoning", "vision", "capabilities")
 _ISO_DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
@@ -592,9 +600,9 @@ _CATALOG_STORAGE_FIELDS = (
     "id", "provider", "retired_alias_of", "metered_id", "price", "price_error",
     "output_ceiling", "default_output_tokens", "context_window", "as_of", "provider_base", "reasoning", "vision",
     "capabilities", "billing_exempt_reason",
-    "price_intervals", "successor",
+    "price_intervals", "successor", "availability",
 )
-_CATALOG_JSON_FIELDS = frozenset(("price", "output_ceiling", "default_output_tokens", "context_window", "reasoning", "capabilities", "price_intervals", "successor"))
+_CATALOG_JSON_FIELDS = frozenset(("price", "output_ceiling", "default_output_tokens", "context_window", "reasoning", "capabilities", "price_intervals", "successor", "availability"))
 _CATALOG_BOOLEAN_FIELDS = frozenset(("provider_base", "vision"))
 
 
@@ -928,9 +936,10 @@ def _merged_records(floor_b, legacy_overlay_b, local_b):
                 merged.get(identifier, {}), record, upper_authored=is_local and identifier in local_authors)
     for identifier, record in merged.items():
         record = dict(record)
-        record.pop("successor", None)
-        if "successor" in floor.get(identifier, {}):
-            record["successor"] = floor[identifier]["successor"]
+        for field in ("successor", "availability"):
+            record.pop(field, None)
+            if field in floor.get(identifier, {}):
+                record[field] = floor[identifier][field]
         capabilities = record.get("capabilities")
         seed_capabilities = floor.get(identifier, {}).get("capabilities")
         if isinstance(capabilities, dict) or isinstance(seed_capabilities, dict) and "dispatch_id" in seed_capabilities:
@@ -1043,7 +1052,7 @@ def dispatch_model_id(record, canonical_id):
     return canonical_id
 
 
-def model_record(model_id, *, resolve_retired=False, on_synonym_gap=None):
+def model_record(model_id, *, resolve_retired=False, on_synonym_gap=None, route=None):
     """The full catalog record for a model, or None if it has no curated record. Tries the id as given, then with the
     'provider:' prefix stripped, then each lane use-name (so 'gemini-3.8-flash-low' finds gemini-3.8-flash). Read-only.
 
@@ -1057,10 +1066,10 @@ def model_record(model_id, *, resolve_retired=False, on_synonym_gap=None):
     `on_synonym_gap` is the optional one-message warning sink for a tolerated self-priced retirement gap (see
     catalog_record_from_snapshot): a non-leaf caller passes config.warn_once so this leaf stays config-free."""
     return catalog_record_from_snapshot(
-        model_id, _load_records(), resolve_retired=resolve_retired, on_synonym_gap=on_synonym_gap)
+        model_id, _load_records(), resolve_retired=resolve_retired, on_synonym_gap=on_synonym_gap, route=route)
 
 
-def catalog_record_from_snapshot(model_id, models, *, resolve_retired=False, on_synonym_gap=None):
+def catalog_record_from_snapshot(model_id, models, *, resolve_retired=False, on_synonym_gap=None, route=None):
     """Resolve an authored spelling against one captured catalog snapshot.
 
     `on_synonym_gap`, when given, is called with a single human-readable message the one time a retirement chain
@@ -1068,7 +1077,7 @@ def catalog_record_from_snapshot(model_id, models, *, resolve_retired=False, on_
     a config-free leaf (see module docstring), so it does not reach spendguard's warning registry itself — the
     non-leaf caller passes config.warn_once as this sink. None (the default) means the gap is tolerated silently."""
     if resolve_retired:
-        record = catalog_record_from_snapshot(model_id, models)
+        record = catalog_record_from_snapshot(model_id, models, route=route)
         visited = set()
         while record and record.get("retired_alias_of"):
             identifier = record["id"]
@@ -1076,7 +1085,7 @@ def catalog_record_from_snapshot(model_id, models, *, resolve_retired=False, on_
                 raise ValueError(f"model synonym gap: cyclic retirement for {model_id!r}")
             visited.add(identifier)
             target = record["retired_alias_of"]
-            target_record = catalog_record_from_snapshot(target, models)
+            target_record = catalog_record_from_snapshot(target, models, route=route)
             if target_record is None:
                 authored_price = price_for_date_from_record(record)
                 if authored_price and authored_price.get("in_") is not None:
@@ -1090,6 +1099,12 @@ def catalog_record_from_snapshot(model_id, models, *, resolve_retired=False, on_
         return record
     if not model_id:
         return None
+    if route and (routed := models.get(f"plan:{route}/{_bare(model_id)}")):
+        return routed
+    if route:
+        base = catalog_record_from_snapshot(model_id, models)
+        if base and (routed := models.get(f"plan:{route}/{base['id']}")):
+            return routed
     if _bare(model_id) == GEMINI_FLASH_FLOATING_ALIAS:
         return models[latest_gemini_flash_base_id(models)]
     for key in (model_id, _bare(model_id)):
@@ -1098,6 +1113,8 @@ def catalog_record_from_snapshot(model_id, models, *, resolve_retired=False, on_
     # a lane use-name (…-low/-high) → its base, via the authored lane_spellings (no blind suffix regex)
     bare = _bare(model_id)
     for rid, rec in models.items():
+        if (rec.get("availability") or {}).get("route", "api") != "api":
+            continue
         if bare in (rec.get("aliases") or []):
             return rec
         for spellings in (rec.get("lane_spellings") or {}).values():
@@ -1143,14 +1160,75 @@ def cache_modifier_table():
     return catalog_pricing_metadata("cache_modifiers")
 
 
-def all_records():
-    """The whole {id: record} map (a live reference to the memoised dict — treat as read-only)."""
-    return _load_records()
+def catalog_model_stopped(record, *, today=None):
+    """Evaluate recorded vendor availability against a controllable calendar date, without I/O."""
+    fact = record.get("availability") or {}
+    if fact.get("state") in ("retired", "unlisted", "not_vendor"):
+        return True
+    shutdown = fact.get("shutdown") if fact else (record.get("capabilities") or {}).get("shutdown_date")
+    today = today or datetime.datetime.now(datetime.timezone.utc).date()
+    return bool(shutdown and datetime.date.fromisoformat(shutdown) <= today)
+
+
+def validate_catalog_answers(models=None, *, known_names=()):
+    """Require one explicit replacement answer for every catalog and externally recorded spelling."""
+    models = _load_records() if models is None else models
+    problems = []
+    for identifier in sorted(set(models) | set(known_names)):
+        record = models.get(identifier) or {}
+        fact = record.get("availability") or {}
+        state = fact.get("state")
+        if not fact.get("source"):
+            problems.append(f"{identifier}: availability.source is required")
+        if not fact.get("checked") and not fact.get("reason"):
+            problems.append(f"{identifier}: availability.checked date or reason is required")
+        if fact.get("checked"):
+            try:
+                datetime.date.fromisoformat(fact["checked"])
+            except (TypeError, ValueError):
+                problems.append(f"{identifier}: availability.checked must be a calendar date")
+        replacement = record.get("successor")
+        if replacement is not None and (not isinstance(replacement, dict) or
+                any(not replacement.get(key) for key in ("id", "basis", "decided"))):
+            problems.append(f"{identifier}: successor requires id, decided and basis")
+        if state not in CATALOG_AVAILABILITY_STATES:
+            problems.append(f"{identifier}: add availability with current status, a sourced successor, or a no-successor reason")
+        elif record.get("successor") and fact.get("reason"):
+            problems.append(f"{identifier}: successor and no-successor reason are mutually exclusive")
+        elif state in ("retired", "unlisted", "not_vendor", "not_confirmed_stopped") \
+                and not record.get("successor") and not fact.get("reason"):
+            problems.append(f"{identifier}: add successor {{id, decided, basis}} or availability.reason")
+        visited = {identifier}
+        target = record
+        while isinstance(target.get("successor"), dict) and target["successor"].get("id"):
+            route = (target.get("availability") or {}).get("route", "api")
+            target_id = target["successor"]["id"]
+            key = f"{route}/{target_id}" if route != "api" else target_id
+            if key in visited:
+                problems.append(f"{identifier}: successor loop through {key}")
+                break
+            visited.add(key)
+            target = models.get(key) or {}
+    return problems
+
+
+def catalog_offered_records(records):
+    """Select callable API records, excluding stopped names and historical answer-only rows."""
+    return {identifier: record for identifier, record in records.items()
+            if not catalog_model_stopped(record) and not record.get("retired_alias_of")
+            and not (record.get("availability") or {}).get("answer_only")
+            and (record.get("availability") or {}).get("route", "api") == "api"}
+
+
+def all_records(*, offered_only=False):
+    """The whole {id: record} map, or the callable API subset when choosing a model."""
+    records = _load_records()
+    return catalog_offered_records(records) if offered_only else records
 
 
 def ids():
     """Every curated model id, sorted."""
-    return sorted(_load_records().keys())
+    return sorted(all_records())
 
 
 def _parse_catalog_vendors(raw):
@@ -1347,6 +1425,7 @@ def model_default_effort_fact(model_id):
 
 from . import reference_data_accessors as _catalog_reference_data_accessors
 _catalog_reference_data_accessors.set_model_default_effort_fact_resolver(model_default_effort_fact)
+_catalog_reference_data_accessors.set_catalog_model_stopped_resolver(catalog_model_stopped)
 
 
 def catalog_model_behavior(model_id):
@@ -1429,7 +1508,7 @@ def prompt_fit_context_window(model_id, provider=None):
     for scope, selected_provider in scopes:
         windows = [context_window(identifier) for identifier, record in records.items()
                    if (record.get("capabilities") or {}).get("mode") == "chat"
-                   and not record.get("retired_alias_of") and not record.get("successor")
+                   and not record.get("retired_alias_of") and not catalog_model_stopped(record)
                    and (selected_provider is None or record.get("provider") == selected_provider)]
         smallest = min((window for window in windows if window is not None), default=None)
         if smallest is not None:
@@ -1615,7 +1694,7 @@ def embedding_models(provider=None):
     filter — an honest absence a caller surfaces, never a silent hardcoded fallback."""
     prov = (provider or "").strip().lower() or None
     rows = []
-    for rid, rec in _load_records().items():
+    for rid, rec in all_records(offered_only=True).items():
         caps = rec.get("capabilities")
         if not isinstance(caps, dict) or caps.get("mode") != "embedding":
             continue
@@ -1623,9 +1702,10 @@ def embedding_models(provider=None):
         if prov and rp != prov:
             continue
         price_in = (rec.get("price") or {}).get("in_")
-        rows.append(((price_in if price_in is not None else 1e9), rec.get("provider"), rec.get("metered_id") or rid))
-    rows.sort(key=lambda t: (t[0], str(t[2])))
-    return [(p, m) for _in, p, m in rows]
+        rows.append(((rec.get("availability") or {}).get("state") != "current",
+                     price_in is None, price_in, rec.get("provider"), rec.get("metered_id") or rid))
+    rows.sort(key=lambda t: (t[0], t[1], t[2], str(t[4])))
+    return [(p, m) for _older, _unknown, _in, p, m in rows]
 
 
 def embedding_input_token_limit(model_id):
@@ -1723,6 +1803,18 @@ def reasoning(model_id):
     model, or None when not curated. Per-model facts only; the lane<->metered effort SPELLING is reasoning_equivalence."""
     behavior = catalog_model_behavior(model_id)
     return (behavior or {}).get("reasoning")
+
+
+def reasoning_profile_defaults(model_id):
+    """Translate declared effort support into the request-profile field names.
+
+    Missing facts stay absent so requests retain the provider's existing validation
+    path. Stored per-model learnings are applied by the profile owner afterwards.
+    """
+    declared = reasoning(model_id) or {}
+    return {applied: declared[authored] for authored, applied in
+            (("effort_ok", "reasoning_effort_ok"), ("reasoning_floor", "reasoning_floor"))
+            if declared.get(authored) is not None}
 
 
 def provider_of(model_id):
@@ -1884,6 +1976,77 @@ def as_price_table():
     return out
 
 
+def _current_kind_price_cards(kind, price_table):
+    """Select sourced current cards of the declared kind, retaining vendor identity.
+
+    Availability is an explicit catalogue fact. A missing state does not establish
+    that a card is current, and membership in PRICING alone does not establish it
+    either: price history and test-only rows can remain there after service stops.
+    The catalogue's offered filter first removes stopped models. The current-state
+    check then removes older models that the vendor still offers.
+
+    Kind is taken from availability or the capability mode. Chat and text share
+    the text billing kind; embedding, speech, image, video and live remain separate.
+    Both token rates must be present, including a declared zero output rate for an
+    embedding card. A partially priced card cannot bound an unknown whole request.
+    Vendor identity is retained so the caller can prefer its own vendor's cards
+    before considering the catalogue-wide fallback.
+    """
+    cards = []
+    for identifier, candidate in all_records(offered_only=True).items():
+        fact = candidate.get("availability") or {}
+        declared_kind = fact.get("kind") or (candidate.get("capabilities") or {}).get("mode")
+        declared_kind = "text" if declared_kind == "chat" else declared_kind
+        card = price_table.get(identifier)
+        if (fact.get("state") == "current" and declared_kind == kind and card and
+                card.get("in_") is not None and card.get("out") is not None):
+            cards.append((candidate.get("provider"), card))
+    return cards
+
+
+def _highest_current_token_rates(cards, provider):
+    """Bound each billable token component without assuming a discount.
+
+    Input and output maxima can come from different cards. Applying each maximum
+    bounds a request regardless of its input/output ratio; choosing a card by only
+    one component could understate the other component. The result is a synthetic
+    estimate card and never becomes an authored price fact for the requested model.
+    Batch columns use the normal rate when that card has no published discount.
+    This preserves a usable conservative estimate for batch budgeting as well.
+    """
+    fields = ("in_", "out", "cached_in", "cache_write", "cache_write_1h", "cache_write_12h")
+    bound = {field: max(card.get(field) or 0 for card in cards) for field in fields}
+    bound.update({"batch_in": max(card.get("batch_in") or card["in_"] for card in cards),
+                  "batch_out": max(card.get("batch_out") or card["out"] for card in cards),
+                  "provider": provider})
+    return bound
+
+
+def current_kind_catalog_price_bound(model, provider, price_table, *, kind="text"):
+    """Bound an unknown price using declared current cards, preferring its vendor.
+
+    The layered price table is supplied by the pricing owner; lifecycle and kind
+    remain catalogue facts. Each component includes published long-prompt tiers.
+    The returned synthetic card is an admission estimate, never an authored fact.
+    """
+    record = model_record(model) or {}
+    provider = provider or record.get("provider")
+    kind = (record.get("availability") or {}).get("kind") or (record.get("capabilities") or {}).get("mode") or kind
+    kind = "text" if kind == "chat" else kind
+    cards = _current_kind_price_cards(kind, price_table)
+    candidates = [card for vendor, card in cards if vendor == provider]
+    scope = f"the same vendor ({provider})"
+    if not candidates:
+        candidates = [card for _, card in cards]
+        scope = "the whole catalogue"
+    if not candidates:
+        return None, None
+    tiers = [tier for card in candidates for tier in (card, {**card, **(card.get("long_prompt") or {}).get("rates", {})})]
+    return _highest_current_token_rates(tiers, provider), (
+        f"estimated price from highest current {kind} per-token rates in {scope}; "
+        "add a sourced price fact through model catalog authoring or sync")
+
+
 def _validate_catalog_price_intervals(record_id, intervals):
     """Return contract problems for one record's effective-dated price history."""
     if not isinstance(intervals, list) or not intervals:
@@ -1977,19 +2140,27 @@ def _validate_catalog_successor(record_id, record, models):
     target_id = fact.get("id")
     if fact.get("scope") not in (None, CATALOG_PLAN_LANE_SUCCESSOR_SCOPE):
         problems.append(f"{record_id}: successor.scope must be {CATALOG_PLAN_LANE_SUCCESSOR_SCOPE!r} when set")
-    target = models.get(target_id) if isinstance(target_id, str) else None
+    route = (record.get("availability") or {}).get("route", "api")
+    target_key = f"{route}/{target_id}" if route != "api" else target_id
+    target = models.get(target_key) if isinstance(target_id, str) else None
     if target_id == record_id:
         problems.append(f"{record_id}: successor cannot refer to itself")
-    elif target_id == record.get("retired_alias_of"):
+    elif target_id == record.get("retired_alias_of") and not record.get("availability"):
         problems.append(f"{record_id}: successor cannot equal its identity target")
     elif target is None:
         problems.append(f"{record_id}: successor {target_id!r} is not a catalog record")
     elif target.get("provider") != record.get("provider"):
         problems.append(f"{record_id}: successor {target_id!r} has a different provider")
-    elif target.get("successor") is not None and not (
-            isinstance(target["successor"], dict)
-            and target["successor"].get("scope") == CATALOG_PLAN_LANE_SUCCESSOR_SCOPE):
+    elif catalog_model_stopped(target):
         problems.append(f"{record_id}: successor {target_id!r} is retired")
+    elif target.get("availability") and target["availability"].get("state") not in CATALOG_OFFERED_AVAILABILITY_STATES:
+        problems.append(f"{record_id}: successor {target_id!r} is not confirmed offered")
+    elif ((record.get("availability") or {}).get("kind") and
+          (target.get("availability") or {}).get("kind") != record["availability"]["kind"]):
+        problems.append(f"{record_id}: successor {target_id!r} has a different kind")
+    elif target.get("successor") is not None and not (
+            (target.get("availability") or {}).get("conditional_successor")):
+        problems.append(f"{record_id}: successor {target_id!r} is a chain")
     return problems
 
 
@@ -2008,6 +2179,12 @@ def _catalog_model_mode_problems(record_id, capabilities):
     if isinstance(capabilities, dict) and "mode" in capabilities and capabilities["mode"] not in CATALOG_MODEL_MODES:
         return [f"{record_id}: unknown capabilities.mode {capabilities['mode']!r}"]
     return []
+
+
+def catalog_unpriced_reason_recorded(record):
+    """A lifecycle-only answer needs no invented inference rate; ordinary rows must explain its absence."""
+    return bool((record.get("availability") or {}).get("answer_only") or record.get("billing_exempt_reason")
+                or record.get("price_error") or record.get("retired_alias_of"))
 
 
 def validate_catalog(models=None, allow_legacy_missing_as_of=True):
@@ -2091,8 +2268,7 @@ def validate_catalog(models=None, allow_legacy_missing_as_of=True):
                 effective_in = (price_for_date_from_record(rec) or {}).get("in_")
             except ValueError:
                 effective_in = "unresolved"
-            if effective_in is None and not rec.get("billing_exempt_reason") and not rec.get("price_error") \
-                    and not rec.get("retired_alias_of"):
+            if effective_in is None and not catalog_unpriced_reason_recorded(rec):
                 problems.append(
                     f"{rid}: unpriced (no current in_ rate) and declares no billing_exempt_reason, price_error, "
                     f"or retired_alias_of — as_price_table would drop it from the price table without a trace")
@@ -2106,6 +2282,8 @@ def validate_catalog(models=None, allow_legacy_missing_as_of=True):
     for prov, rids in bases.items():
         if len(rids) > 1:
             problems.append(f"provider {prov!r} has {len(rids)} provider_base records {rids}; expected exactly one")
+    if validate_whole_catalog:
+        problems.extend(validate_catalog_answers(models))
     return problems
 
 
@@ -2514,3 +2692,65 @@ def catalog_mark_is_newer_than_observation(data, lane, model, observed_at):
         return marked >= observed
     except (AttributeError, TypeError, ValueError):
         return True
+
+
+def normalize_declared_model_effort(level, prof):
+    """Apply a declared effort floor/support fact; unknown support passes through.
+
+    The caller supplies its merged model profile so measured per-model learnings
+    keep their precedence. Only the declared ordinal and capability facts decide.
+    """
+    lv = (level or "").strip().lower()
+    if lv not in ("minimal", "low", "medium", "high"):
+        return level                              # unrecognised → pass through; the caller meant it
+    floor = prof.get("reasoning")
+    if floor is not None:                          # a MANDATORY-floor model (gpt-5.5='none', gpt-5-nano/o-series='minimal')
+        if lv == "minimal" and floor != "?":
+            return floor                          # this model's VERIFIED lowest effort ('none' | 'minimal')
+        return lv                                 # low|medium|high are the API's own universal values
+    # No mandatory floor. A model that nonetheless ACCEPTS reasoning_effort (measured — e.g. Gemini metered) passes
+    # the tier through; a DIRECT call never reaches here (reasoning falsy), so this only ever honors an EXPLICIT tier
+    # and never forces one. 'minimal' maps to the model's measured floor when it has one (Gemini: 'minimal' 400s →
+    # 'none'). A model with neither a floor nor reasoning_effort_ok is a verified NON-reasoning model → drop the param.
+    if prof.get("reasoning_effort_ok"):
+        return (prof.get("reasoning_floor") or lv) if lv == "minimal" else lv
+    if prof.get("reasoning_effort_ok") is False:
+        return None
+    return level                                  # no fact: let the provider's unsupported-setting path decide
+
+
+
+def embedding_input_limit_violation(model, token_count, character_count):
+    """Return a declared embedding-limit violation, or None when input fits.
+
+    Exact token counts take precedence. When the tokenizer is unavailable, only
+    the catalogue's conservative character bound is used; no text is truncated.
+    """
+    limits = embedding_input_limits(model)
+    token_limit = limits["token_limit"]
+    if token_limit is None:
+        return None
+    if token_count is not None:
+        if token_count > token_limit:
+            return f"input {token_count} tokens > {token_limit} token limit — split it"
+    elif character_count > limits["char_limit"]:
+        return f"input {character_count} chars > {limits['char_limit']} conservative character limit — split it"
+    return None
+
+
+def configured_embedding_model_or_fallback(fallback):
+    """The embed model to use when a caller passes none: the DECLARED `advisor.embed_model` (env
+    SPENDGUARD_EMBED_MODEL > config.json advisor.embed_model > the schema default, unset) when it names a model,
+    else the CATALOG's cheapest OpenAI embedding model (model_catalog.embedding_models — the SSOT for "which models
+    embed"). No embedding-model id is hardcoded at a call site; adding/retiring one is a catalog ROW. The bare
+    literal is a fail-safe used ONLY when the catalog curates no OpenAI embedding model, never the normal path."""
+    try:
+        from spendguard.store.configuration import declared_setting_value
+        declared = declared_setting_value("advisor", "embed_model")
+        if declared:
+            return declared
+
+        oai = embedding_models("openai")
+        return oai[0][1] if oai else fallback     # (provider, model_id), cheapest input first
+    except Exception:
+        return fallback

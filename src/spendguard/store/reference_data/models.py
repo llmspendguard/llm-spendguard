@@ -178,9 +178,11 @@ def profile(model):
     model = canonical_model_id(model)
     p = _family(model)
     p["model"] = model
+    from . import model_catalog
+    if p.get("reasoning") is None:
+        p.update(model_catalog.reasoning_profile_defaults(model))
     f = facts(model)
-    for k, (v, _c, _src, _ver) in f.items():
-        p[k] = v
+    p.update({key: fact[0] for key, fact in f.items()})
     p["_facts"] = f
     return p
 
@@ -196,22 +198,8 @@ def normalize_reasoning(model, level):
     This is the OPENAI-FAMILY half, where the naming inconsistency the user hit actually lives. Anthropic (extended
     thinking = a token BUDGET, and it conflicts with a forced-tool schema) and Gemini (reasoning = a model-id SUFFIX,
     on the lane path) use different mechanisms and are normalised once MEASURED — never guessed (the models.py rule)."""
-    lv = (level or "").strip().lower()
-    if lv not in ("minimal", "low", "medium", "high"):
-        return level                              # unrecognised → pass through; the caller meant it
-    prof = profile(model)
-    floor = prof.get("reasoning")
-    if floor is not None:                          # a MANDATORY-floor model (gpt-5.5='none', gpt-5-nano/o-series='minimal')
-        if lv == "minimal" and floor != "?":
-            return floor                          # this model's VERIFIED lowest effort ('none' | 'minimal')
-        return lv                                 # low|medium|high are the API's own universal values
-    # No mandatory floor. A model that nonetheless ACCEPTS reasoning_effort (measured — e.g. Gemini metered) passes
-    # the tier through; a DIRECT call never reaches here (reasoning falsy), so this only ever honors an EXPLICIT tier
-    # and never forces one. 'minimal' maps to the model's measured floor when it has one (Gemini: 'minimal' 400s →
-    # 'none'). A model with neither a floor nor reasoning_effort_ok is a verified NON-reasoning model → drop the param.
-    if prof.get("reasoning_effort_ok"):
-        return prof.get("reasoning_floor") if lv == "minimal" else lv
-    return None                                   # verified NON-reasoning model (gpt-4, claude-haiku) → no effort param
+    from . import model_catalog
+    return model_catalog.normalize_declared_model_effort(level, profile(model))
 
 
 def tokens_param(model, *, dialect=None):
@@ -408,39 +396,30 @@ def thinking_budget(model, reasoning, max_tokens):
 
 
 def _rejected_param(err):
-    """The request parameter a provider's error names as invalid — read from the SDK's TYPED fields, or "".
+    """Read the invalid parameter from the SDK's declared error schema.
 
-    `param` is a documented field with a fixed shape in the OpenAI-compatible error envelope
-    (`{"error": {"message", "type", "param", "code"}}`), so reading it is parsing a known schema. The
-    human-readable `message` beside it is prose each provider words as it likes — "does not support",
-    "is not acceptable", "invalid value for" — and matching on that phrasing meant every rewording
-    silently disabled healing. Nothing here looks at the message.
+    A bare string or missing typed field returns an empty string, meaning no heal.
+    Provider prose is not interpreted."""
+    return str(_model_rejection_field(err, "param") or "")
 
-    Returns "" for anything without those fields (a bare string, a network error), and "" means do not
-    heal — an error we cannot attribute to a parameter is not one to fix by guessing."""
-    def _from_body():
-        body = getattr(err, "body", None)
-        if isinstance(body, dict):
-            e = body.get("error")
-            if isinstance(e, dict):
-                return e.get("param")
-        return None
 
-    def _from_response():
-        resp = getattr(err, "response", None)
-        if resp is None:
-            return None
-        e = (resp.json() or {}).get("error")
-        return e.get("param") if isinstance(e, dict) else None
+def _model_rejection_field(error, field):
+    """Read a declared SDK error field from attributes, body, then response JSON.
 
-    for get in (lambda: getattr(err, "param", None), _from_body, _from_response):
+    SDKs expose either the inner error object or its envelope as ``body``.
+    Only dictionary fields are interpreted; provider prose is never classified.
+    A malformed response cannot hide a usable attribute or body field.
+    """
+    for read in (lambda: {field: getattr(error, field, None)},
+                 lambda: getattr(error, "body", None), lambda: error.response.json()):
         try:
-            v = get()
+            body = read()
+            details = body.get("error", body) if isinstance(body, dict) else {}
+            if isinstance(details, dict) and details.get(field):
+                return details[field]
         except Exception:
             continue
-        if v:
-            return str(v)
-    return ""
+    return None
 
 
 _EFFORT_LADDER = ("none", "minimal", "low", "medium", "high", "xhigh", "max")   # the reasoning ordinal, floor→ceiling
@@ -477,29 +456,14 @@ def _optional_model_effort_discovery(model, provider):
 
 
 def heal_reasoning(model, kw, err):
-    """If a call failed while sending a reasoning_effort this model does not take, substitute a value it DOES take
-    and return True so the caller retries. Else False.
+    """Replace rejected effort with a declared accepted value; return whether to retry.
 
-    Three things were wrong here, and all three came from guessing rather than consulting the table this
-    module already maintains:
-
-    1. IT READ THE PROVIDER'S PROSE. `"does not support" not in e` decided whether an error was about this
-       parameter. That is a judgement about the meaning of a free-text message that providers word however
-       they like — "is not acceptable", "invalid value for", "unsupported parameter" — and each rewording
-       silently turns healing off. Nothing is parsed now: the question "is there a better value to send?"
-       is answered from the capability table, which is a fact we own.
-    2. IT FLIPPED A COIN BETWEEN TWO LITERALS. `"none" if sent == "minimal" else "minimal"` is only correct
-       when the sent value is one of those two. Send "low", "high", or None — all real values — and it
-       "healed" to "minimal", which for the gpt-5.5 family is precisely the value that gets rejected. It
-       could therefore retry with the same failure, or swap a working value for a broken one.
-    3. IT RECORDED THE GUESS AS VERIFIED. add_fact(..., verified=True) was written BEFORE the retry, so a
-       value that had never once succeeded entered the fact store as verified truth — and facts beat family
-       defaults in profile(), so one bad heal poisons every later call for that model. The fact is now
-       written unverified, and only confirm_reasoning() below — called after a retry actually succeeds —
-       marks it verified.
-
-    Retries are bounded structurally: after healing, kw holds the table's value, so the next call finds
-    want == sent and returns False. No attempt counter to get out of step."""
+    Only the SDK's typed parameter field attributes an error to reasoning_effort.
+    An unsupported_parameter response belongs to the setting-removal path instead.
+    Accepted values come from recorded capabilities or optional discovery; provider
+    prose is never classified. A replacement is recorded unverified until a retry
+    succeeds and confirm_reasoning promotes it. Once kw holds the selected value,
+    another refusal cannot cause the same heal to repeat."""
     if "reasoning_effort" not in kw:
         return False
     if _rejected_param(err) != "reasoning_effort":
@@ -508,6 +472,8 @@ def heal_reasoning(model, kw, err):
         # wrong value into the fact store as VERIFIED — poisoning every later call for this model. The
         # provider says which parameter it rejected in a typed field; that is what gets read.
         return False
+    if _model_rejection_field(err, "code") == "unsupported_parameter":
+        return False  # The typed refusal rules out every value; let the setting-drop path report it.
     sent = kw.get("reasoning_effort")
     want = profile(model).get("reasoning")
     if want and want not in ("?", sent):

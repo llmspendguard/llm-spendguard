@@ -40,13 +40,18 @@ SDK_CONTRACT_UNAVAILABLE_REASON = "provider SDK generation contract unavailable;
 
 
 def refuse_non_chat_catalog_kind(model):
-    """Reject catalogued embedding and rerank models before chat dispatch."""
+    """Use the request resolver's kind contract before chat dispatch."""
     if model is None:
         return
-    from spendguard.store.reference_data.model_catalog import model_record as chat_model_record
-    mode = ((chat_model_record(model) or {}).get("capabilities") or {}).get("mode")
-    if mode in {"embedding", "rerank"}:
-        raise ValueError(f"{model!r} is a {mode} model and cannot answer a chat prompt")
+    from .vendor_call import resolve_request_successor
+    decision = {}
+    try:
+        provider = provider_for(model)
+    except ValueError:
+        return
+    resolve_request_successor(provider, model, decision, kind="chat", validate_kind_only=True)
+    if decision.get("error"):
+        raise ValueError(decision["error"])
 
 
 def generation_support_details(provider, model):
@@ -236,7 +241,8 @@ def _adapter_provider_already_admitted():
 
 def _adapter_healing_refused_after_admission(error):
     from spendguard.manage.admission.billed_ceiling_scope import acceptance_single_send_active
-    if acceptance_single_send_active():
+    from ...manage.admission.admission_accessors import resolve_provider_error_usage as provider_error_usage
+    if acceptance_single_send_active() or provider_error_usage(error) is not None:
         return True
     return (_adapter_provider_already_admitted()
             and (getattr(error, "status_code", None) == HTTPStatus.TOO_MANY_REQUESTS
@@ -540,7 +546,8 @@ def _returns_callresult(fn):
     """Wrap every `call` result in CallResult so no branch leaks a bare dict and its `.text` returns None.
     Non-dict results pass through. Nested vision calls retain the task read timeout; their provider attempts
     separately enforce the remaining whole-call deadline, including retries. Other nested calls receive the
-    remaining deadline directly. The same safety-without-opt-in rule applies to truncation in call()."""
+    remaining deadline directly. The logical call also owns its successor disclosure, including early refusals.
+    The same safety-without-opt-in rule applies to truncation in call()."""
     @functools.wraps(fn)
     def _wrapped(*args, **kwargs):
         state = _applied_deadline_context.get()
@@ -563,14 +570,20 @@ def _returns_callresult(fn):
             else:
                 kwargs["timeout_s"] = remaining
         try:
+            if kwargs.get("_successor_notice"):
+                state["substitution_notice"] = kwargs["_successor_notice"]
             r = fn(*args, **kwargs)
             if isinstance(r, dict):
+                if state.get("substitution_notice"):
+                    r.setdefault("substitution_notice", state["substitution_notice"])
                 r = CallResult({**r, **_applied_deadline_fields(state)})
             return r
         except (_admission_refusal_errors.LaneRetryableRefusal,
                 _admission_refusal_errors.LaneUnavailableRefusal) as refusal:
             for name, value in _applied_deadline_fields(state).items():
                 setattr(refusal, name, value)
+            if state.get("substitution_notice"):
+                refusal.substitution_notice = state["substitution_notice"]
             raise
         finally:
             if owner:
@@ -771,7 +784,8 @@ def _raised_call_result():
 def _adapter_error_allows_base_fallback(result):
     """Only transport/provider failures may trigger another paid model call."""
     return (isinstance(result, dict) and result.get("error") and not result.get("truncated")
-            and not result.get("schema_violation") and result.get("status_code") not in (429, 529))
+            and not result.get("schema_violation") and not result.get("_usage_recorded")
+            and result.get("status_code") not in (429, 529))
 
 
 @_returns_callresult
@@ -980,7 +994,6 @@ def call(model, prompt, max_tokens=None, system=None, reasoning=None, schema=Non
     # for a reproducibility-critical caller cannot harm it and closes the 2026-08-29 "cross-vendor panel was one model"
     # gap at its structural root, not per-intent in a denylist. An unavailable model may still move to its successor;
     # only an explicit no_substitution or measurement request forbids that recovery.
-    _successor_forbidden = bool(no_substitution or measurement)
     if metered_only:
         no_substitution = True
 
@@ -1032,7 +1045,6 @@ def call(model, prompt, max_tokens=None, system=None, reasoning=None, schema=Non
     _gen_knobs = {**_cfg_gen, **_ctx_gen, **_explicit_gen}      # config < scoped context < explicit per-call
     _gen_knobs = {k: v for k, v in _gen_knobs.items() if v is not None}
     if _gen_knobs and not _no_guard:
-        _successor_forbidden = True
         _declared = bool(measurement or _ctx_now.get("measurement") or _ctx_gen or _cfg_gen)
         if _explicit_gen and not _declared:
             raise TypeError(
@@ -1115,38 +1127,24 @@ def call(model, prompt, max_tokens=None, system=None, reasoning=None, schema=Non
                 _successor_lane = None
             model, reasoning = metered_served_request(model, _successor_provider, _successor_lane, reasoning)
             _successor_raw = model.split(":", 1)[-1]
-            _successor_reason = _successor_vendor.known_unserved_reason(
-                _successor_provider, _successor_raw, target_lane=_successor_lane, reasoning=reasoning)
-            if _successor_reason and not _successor_forbidden:
-                _successor_id, _successor_notice = _successor_vendor.resolve_unserved_model(
-                    _successor_provider, _successor_raw, reason=_successor_reason, target_lane=_successor_lane,
-                    reasoning=reasoning)
-                if _successor_notice:
-                    _resolved_from = model
-                    _resolution = _successor_notice["basis"].removeprefix("substitute decision: ")
-                    model = f"{_successor_provider}:{_successor_id}"
+            _successor_decision = {"substitution_notice": _successor_notice} if _successor_notice else {}
+            _successor_id = _successor_vendor.resolve_request_successor(
+                _successor_provider, _successor_raw, _successor_decision, lane=_successor_lane,
+                reasoning=reasoning, kind="chat")
+            _successor_notice = _successor_decision.get("substitution_notice")
+            if _successor_notice:
+                _applied_deadline_context.get()["substitution_notice"] = _successor_notice
+            if _successor_decision.get("error"):
+                return {"vendor": _successor_provider, "model": _successor_raw, "text": None,
+                        **_successor_decision}
+            if _successor_notice:
+                _resolved_from = model
+                _resolution = _successor_notice["basis"].removeprefix("substitute decision: ")
+                model = f"{_successor_provider}:{_successor_id}"
     if _successor_notice:
         # Keep the selected successor stable while retaining the caller's original admission policy.
         no_substitution = True
         _internal_pin = True
-    if not _caller_model_pin and not _successor_notice and not getattr(_resolve_guard, "on", False):
-        try:
-            from . import vendor_call as _vcres
-            _rprov = provider_for(model)               # raises for a bare id with no registered provider
-            _rraw = model.split(":", 1)[1] if ":" in model else model
-            _rlane = _LANES.get(_rprov, (None, None))[0]
-            _target_executor = executor.strip().lower() if executor is not None else _executor()
-            if _route and not metered_only and not images and _rlane and _target_executor in ("pool", _rlane):
-                _rid, _rreason = _vcres.served_substitute(_rprov, _rraw, target_lane=_rlane)
-            else:
-                _rid, _rreason = _vcres.served_substitute(_rprov, _rraw)
-            if _rid and _rid != _rraw:                 # a served substitute was chosen → use it, record the swap
-                _resolved_from, _resolution, model = f"{_rprov}:{_rraw}", _rreason, f"{_rprov}:{_rid}"
-        except Exception as _rex:
-            import spendguard.manage.admission.admission_accessors as _rgate
-            if isinstance(_rex, _rgate.resolve_deliberate_stop_types()):
-                raise                                  # a spend/budget refusal or deadline HALTS — never a silent guess
-            # unknown provider / resolver hiccup → leave the id UNCHANGED and proceed (the honest unresolved path)
     # BEST-VALUE RESOLUTION — reasoning="best-value" delegates the (model, effort) choice to the MEASURED frontier:
     # the cheapest (model, effort) whose recorded good_rate for this intent clears the bar (best_value.resolve). It is
     # $0 and makes NO LLM call — the quality was already judged+recorded, so picking the cheapest arm that holds is
@@ -1241,11 +1239,13 @@ def call(model, prompt, max_tokens=None, system=None, reasoning=None, schema=Non
                     "in_tok": 0, "out_tok": 0, "cost": None, "latency": 0.0, "finish_reason": None,
                     "executor": None, "error_type": "PlanAdmissionRefused", "reason": "plan_exhausted",
                     "error": _plan_redirect["reason"], "plan_risk": _plan_redirect.get("risk"),
-                    "call_id": _refused_call_id}
+                    "call_id": _refused_call_id,
+                    **({"substitution_notice": _successor_notice} if _successor_notice else {})}
         if _plan_redirect.get("action") == "redirect":
             if _successor_notice:
                 return {"text": None, "error_type": "PlanAdmissionRefused", "reason": "successor_not_admitted",
-                        "error": "The catalog successor was not admitted under the caller's plan policy."}
+                        "error": "The catalog successor was not admitted under the caller's plan policy.",
+                        "substitution_notice": _successor_notice}
             model = _plan_redirect["model"]
             no_substitution = True
             _internal_pin = True
@@ -1370,7 +1370,7 @@ def call(model, prompt, max_tokens=None, system=None, reasoning=None, schema=Non
             # outcome here (same forensic path as the tail of this function) and return it as the failure it is.
             if _routed_result.get("text") and not _routed_result.get("error"):
                 return _routed_result                    # genuine success → home
-            if not _no_guard and not _probe and _routed_result.get("error"):
+            if not _no_guard and not _probe and _routed_result.get("error") and not _routed_result.get("_usage_recorded"):
                 try:
                     from ... import vendor_call as _vcr
                     from spendguard.store.call_corpus import call_corpus_accessors as _call_corpus_accessors
@@ -1485,7 +1485,7 @@ def call(model, prompt, max_tokens=None, system=None, reasoning=None, schema=Non
                                   auth_over_quota=auth_over_quota, allow_metered_fallback=allow_metered_fallback,
                                   _lane_drop_checked=True,
                                   _fallback_release_admission=_fallback_release_admission,
-                                  _successor_defer=not _probe and not _successor_forbidden and not _successor_notice)
+                                  _successor_defer=not _probe)
             else:
                 r = _call_once(model, prompt, max_tokens=max_tokens, system=system, reasoning=reasoning,
                                schema=schema, timeout_s=timeout_s, no_metered_fallback=no_metered_fallback, images=images,
@@ -1509,30 +1509,28 @@ def call(model, prompt, max_tokens=None, system=None, reasoning=None, schema=Non
     if not _no_guard and not _probe and isinstance(r, dict):
         from . import vendor_call as _successor_vendor
         if _successor_vendor.is_model_not_found_result(r):
-            if _successor_forbidden:
-                r["error"] = f"{r.get('error')}; successor search skipped: caller pinned the model"
-            elif _successor_notice:
-                r["error"] = f"{r.get('error')}; successor search exhausted after substitution"
-            else:
-                _retry_provider = provider_for(model)
-                _retry_raw = model.split(":", 1)[-1]
-                _retry_lane = _LANES.get(_retry_provider, (None,))[0]
-                _retry_executor = executor.strip().lower() if executor is not None else _executor()
-                if metered_only or images or _retry_executor not in ("pool", _retry_lane):
-                    _retry_lane = None
-                _retry_id, _retry_notice = _successor_vendor.resolve_unserved_model(
-                    _retry_provider, _retry_raw, reason="model_not_found", target_lane=_retry_lane)
-                if _retry_notice:
-                    return call(f"{_retry_provider}:{_retry_id}", prompt, max_tokens=max_tokens, system=system,
-                                reasoning=reasoning, schema=schema, timeout_s=timeout_s, sig=sig, intent=intent,
-                                retries=retries, no_metered_fallback=no_metered_fallback, images=images,
-                                no_substitution=no_substitution, measurement=measurement, metered_only=metered_only,
-                                executor=executor, base_fallback=base_fallback, _route=_route,
-                                _internal_pin=_internal_pin, temperature=temperature, top_p=top_p, seed=seed,
-                                soft_deadline_s=soft_deadline_s, auth_over_quota=auth_over_quota,
-                                decomposition=decomposition, allow_metered_fallback=allow_metered_fallback,
-                                governed=_governed, _successor_notice=_retry_notice)
-                r["error"] = f"{r.get('error')}; successor search found no servable model"
+            _retry_provider = provider_for(model)
+            _retry_raw = model.split(":", 1)[-1]
+            _retry_lane = _LANES.get(_retry_provider, (None,))[0]
+            _retry_executor = executor.strip().lower() if executor is not None else _executor()
+            if metered_only or images or _retry_executor not in ("pool", _retry_lane):
+                _retry_lane = None
+            if _successor_notice:
+                r["substitution_notice"] = _successor_notice
+            _retry_id = _successor_vendor.resolve_request_successor(
+                _retry_provider, _retry_raw, r, rejected=r.copy(), lane=_retry_lane, reasoning=reasoning,
+                kind="chat")
+            _retry_notice = r.get("substitution_notice")
+            if _retry_id != _retry_raw and not _successor_notice:
+                return call(f"{_retry_provider}:{_retry_id}", prompt, max_tokens=max_tokens, system=system,
+                            reasoning=reasoning, schema=schema, timeout_s=timeout_s, sig=sig, intent=intent,
+                            retries=retries, no_metered_fallback=no_metered_fallback, images=images,
+                            no_substitution=no_substitution, measurement=measurement, metered_only=metered_only,
+                            executor=executor, base_fallback=base_fallback, _route=_route,
+                            _internal_pin=_internal_pin, temperature=temperature, top_p=top_p, seed=seed,
+                            soft_deadline_s=soft_deadline_s, auth_over_quota=auth_over_quota,
+                            decomposition=decomposition, allow_metered_fallback=allow_metered_fallback,
+                            governed=_governed, _successor_notice=_retry_notice)
     # TIER-3 — PROVIDER BASE-MODEL FALLBACK (the last hop of lane->metered->base). When the chosen model's whole
     # lane->metered attempt STILL errored on an AVAILABILITY failure, retry the SAME provider's RELIABLE BASE model so
     # the call yields SOME answer instead of an error — clearly LABELLED. base_fallback is default-ON (resolved above),
@@ -1551,7 +1549,7 @@ def call(model, prompt, max_tokens=None, system=None, reasoning=None, schema=Non
     _already_admitted = ((_queue_clock is not None and _queue_clock.admitted_at(_qrid) is not None)
                          or _adapter_provider_already_admitted())
     if (not _already_admitted and isinstance(r, dict) and r.get("status_code") in (429, 529)
-            and not _no_guard and not _probe and not dispatch.holding()):
+            and not r.get("_usage_recorded") and not _no_guard and not _probe and not dispatch.holding()):
         from ... import config as _cfgm
         _ct = _conn_tries if _conn_tries is not None else int(_cfgm._cfg_get("dispatch", "conn_retry_max", 8))
         if _ct > 0 and (not timeout_s or (time.monotonic() - _t_conn0) < float(timeout_s)):
@@ -1564,6 +1562,7 @@ def call(model, prompt, max_tokens=None, system=None, reasoning=None, schema=Non
                         #   measurement contract + its determinism knobs across a 429 retransmit (else the retry would
                         #   drop them — silently nondeterministic — and trip the production-refusal gate on re-entry)
                         governed=_governed, _conn_tries=_ct - 1, _t_conn0=_t_conn0,
+                        _successor_notice=_successor_notice,
                         _storm_deadline_at=_storm_deadline_at, **aliases)
         import sys as _sysc   # budget/deadline spent with the 429 UNCLEARED → SIGNAL it (never a silent drop), then surface
         print(f"[spendguard] connection rate-limit on {model} NOT cleared within the retransmit budget "
@@ -1601,7 +1600,7 @@ def call(model, prompt, max_tokens=None, system=None, reasoning=None, schema=Non
     # reach for instead — the metered provider API served it (a lane miss fell through, or there was no lane): executor
     # 'api'/'api-fallback', or (defensively) a cost with no lane executor recorded.
     if isinstance(r, dict):
-        if _successor_notice and not r.get("error"):
+        if _successor_notice:
             r["substitution_notice"] = _successor_notice
             from . import vendor_call as _successor_vendor
             _successor_vendor.warn_successor_substitution(_successor_notice)
@@ -1658,7 +1657,7 @@ def call(model, prompt, max_tokens=None, system=None, reasoning=None, schema=Non
         # failure recorded HERE is captured no matter the path. Reuses vendor_call._classify — ONE outcome vocabulary,
         # never a second taxonomy that could drift. OUTER call only (not the _no_guard recursion or a probe, mirroring
         # capture_live above), metadata only (no prompt/output body), and it NEVER raises into the call.
-        if not _no_guard and not _probe and r.get("error") and not r.get("_lane_failure_recorded"):
+        if not _no_guard and not _probe and r.get("error") and not (r.get("_lane_failure_recorded") or r.get("_usage_recorded")):
             try:
                 from ... import vendor_call as _vc
                 from spendguard.store.call_corpus import call_corpus_accessors as _call_corpus_accessors
@@ -1677,7 +1676,7 @@ def call(model, prompt, max_tokens=None, system=None, reasoning=None, schema=Non
             from ... import content_retention as _content_retention
             _content_retention.enqueue_governed_call_content(
                 r.get("call_id"), prompt, system, dict(r))
-    if (not _no_guard and intent and isinstance(r, dict) and r.get("lane_recovery")
+    if (not _no_guard and intent and isinstance(r, dict) and r.get("lane_recovery") and not r.get("_usage_recorded")
             and (r.get("error") or not (r.get("text") or "").strip())):
         if r.get("reason") == "dispatch_saturated":
             refusal = _admission_refusal_errors.SpendGateRefused(r.get("error") or "lane dispatch saturated")
@@ -1772,7 +1771,7 @@ def _chat_default_model_resolution():
     from spendguard.store.configuration import declared_setting_value
     declared = declared_setting_value("advisor", "default_model")
     from ... import model_catalog
-    records = model_catalog.all_records()
+    records = model_catalog.catalog_offered_records(model_catalog.all_records())
     embedding_ids = {model_id for _provider, model_id in model_catalog.embedding_models(None)}
     if declared and _chat_default_declared_usable(declared, records, embedding_ids):
         return declared, "declared advisor.default_model"
@@ -1783,7 +1782,7 @@ def _chat_default_model_resolution():
         price_in = (record.get("price") or {}).get("in_")
         if (capabilities.get("mode") == "chat" and model_id not in embedding_ids and price_in is not None
                 and _model_is_routable(model_id)):
-            rows.append((price_in, model_id))
+            rows.append(((record.get("availability") or {}).get("state") != "current", price_in, model_id))
     if not rows:
         from spendguard.manage.admission.spend_refusal_error import ModelSelectionContractRefused
         raise ModelSelectionContractRefused(
@@ -1791,8 +1790,8 @@ def _chat_default_model_resolution():
             f"({declared!r}) is not usable on this host — cannot choose a default for an unnamed call (a priced "
             "chat model whose provider has no registered adapter is attribution-only and uncallable). Set "
             "advisor.default_model to a priced, routable chat model or repair the model catalog (the pricing SSOT).")
-    rows.sort(key=lambda row: (row[0], str(row[1])))
-    chosen = rows[0][1]
+    rows.sort(key=lambda row: (row[0], row[1], str(row[2])))
+    chosen = rows[0][2]
     if not declared:
         return chosen, "the catalog's cheapest priced routable chat model"
     config.warn_once(
@@ -1845,7 +1844,10 @@ def _exc_detail(e):
             retry_after = resp.headers.get("retry-after")
         except Exception:
             retry_after = None
-    return status, (body[:500] if isinstance(body, str) else None), retry_after
+    if body is None:
+        # Only structured vendor codes in this text are consumed by the model-error parser.
+        body = str(e)
+    return status, body, retry_after
 
 
 def _ratelimit_from_resp(resp):
@@ -2050,6 +2052,18 @@ def _est_call_tokens(prompt, system, out_tokens, model=None, intent=None):
 ANTHROPIC_VISION_READ_TIMEOUT_FLOOR_S = 60.0
 
 
+def _canonical_chat_dispatch_spelling(model):
+    """Preserve declared lane spellings while canonicalizing API dispatch ids."""
+    from ... import models as send_model_catalog
+    from ...store.reference_data import model_catalog as send_spelling_catalog
+    record = send_spelling_catalog.model_record(model) or {}
+    canonical = send_spelling_catalog.dispatch_model_id(record, send_model_catalog.canonical_model_id(model))
+    bare = model.split(":", 1)[-1]
+    if canonical == model or any(bare in spellings for spellings in (record.get("lane_spellings") or {}).values()):
+        return model
+    return model.split(":", 1)[0] + ":" + canonical if ":" in model else canonical
+
+
 def _call_once(model, prompt, max_tokens=None, system=None, reasoning=None, schema=None, timeout_s=None,
                _skip_lane=False, no_metered_fallback=False, images=None, _no_sub=False, _internal_pin=False,
                temperature=None, top_p=None, seed=None, _recovery_proof=None, intent=None,
@@ -2068,16 +2082,7 @@ def _call_once(model, prompt, max_tokens=None, system=None, reasoning=None, sche
             "_call_once needs an explicit max_tokens. It is the raw path — the measured budget lives in "
             "call()/_call_guarded, so use those unless you have deliberately chosen a number. A default "
             "here is how a cap nobody picked ends up truncating a real answer.")
-    from ... import models as send_model_catalog
-    from ...store.reference_data import model_catalog as send_spelling_catalog
-    canonical_send_id = send_model_catalog.canonical_model_id(model)
-    send_spelling_record = send_spelling_catalog.model_record(model) or {}
-    canonical_send_id, send_bare_spelling = send_spelling_catalog.dispatch_model_id(send_spelling_record, canonical_send_id), model.split(":", 1)[-1]
-    send_is_lane_spelling = any(
-        send_bare_spelling in spellings
-        for spellings in (send_spelling_record.get("lane_spellings") or {}).values())
-    if canonical_send_id != model and not send_is_lane_spelling:
-        model = (model.split(":", 1)[0] + ":" + canonical_send_id) if ":" in model else canonical_send_id
+    model = _canonical_chat_dispatch_spelling(model)
     prov = provider_for(model)
     raw = model.split(":", 1)[1] if ":" in model else model
     from .schema import unserved_endpoint_reason
@@ -2283,6 +2288,10 @@ def _call_once(model, prompt, max_tokens=None, system=None, reasoning=None, sche
                 in_tok=result.get("in_tok", 0), out_tok=result.get("out_tok", 0),
                 in_tok_basis=result.get("in_tok_basis"), prompt_consumption=result.get("prompt_consumption"),
                 provider_error=json.dumps(failure, ensure_ascii=True, default=str))
+            if result.get("in_tok") is not None and result.get("out_tok") is not None:
+                notice = "The provider reported usage; this failed attempt was recorded once and was not retried."
+                result = {**result, "_usage_recorded": True, "usage_notice": notice,
+                          "error": str(result.get("error") or "") + "; " + notice}
             return {**result, "_lane_failure_recorded": True}
 
         def _call_lane(_rejected_attempt=None):
@@ -2433,10 +2442,7 @@ def _call_once(model, prompt, max_tokens=None, system=None, reasoning=None, sche
                                               retry_rejection=_retry_lane_rejection,
                                               invoke_rejected_retry=_call_lane, wait_for_retry=_wait_lane_recovery)
         if _successor_defer and _lane_successor_vendor.is_model_not_found_result(s):
-            _, _available_successor_notice = _lane_successor_vendor.resolve_unserved_model(
-                prov, raw, reason="model_not_found", target_lane=lane_name)
-            if _available_successor_notice:
-                return {**base, **s, "executor": lane_name, "lane_recovery": _recovery.events}
+            return {**base, **s, "executor": lane_name, "lane_recovery": _recovery.events}
         if s.get("_admitted_no_retry"):
             return {**base, **s, "executor": lane_name, "lane_recovery": _recovery.events}
         _uncarriable = s.get("reason") == lane_recovery.LANE_PROMPT_OVER_CARRYING_LIMIT
@@ -3117,11 +3123,16 @@ def _call_once(model, prompt, max_tokens=None, system=None, reasoning=None, sche
             # while the model name alone does not: kimi-k3 and glm-5.2 match no family rule, so inferring the
             # shape from the name would answer '?' and drop their measured facts on the floor.
             if reasoning:
+                _eff_requested = reasoning
                 try:                                       # STANDARD ordinal (minimal|low|medium|high) → this model's
                     from ... import models as _mfn           # VERIFIED reasoning_effort value (only the floor varies per model)
                     _eff = _mfn.normalize_reasoning(raw, reasoning)
                 except Exception:
                     _eff = reasoning
+                if _eff is None:
+                    _eff_unhonored = True
+                    base.setdefault("dropped", []).append("reasoning_effort")
+                    base.setdefault("dropped_why", {})["reasoning_effort"] = "catalog records reasoning effort as unsupported"
                 if _eff is not None:
                     okw["reasoning_effort"] = _eff         # explicit caller argument: applied, then respected
                     # GUARDRAIL A — HONOR OR REFUSE, NEVER SILENTLY DROP AN EXPLICIT EFFORT PIN. A caller's 'minimal' is
@@ -3280,7 +3291,7 @@ def _call_once(model, prompt, max_tokens=None, system=None, reasoning=None, sche
                 if isinstance(e, _og.resolve_deliberate_stop_types()):
                     raise                                   # a spend refusal / deadline must NOT enter the retry ladder
                 from . import vendor_call as _model_error_vendor
-                if _model_error_vendor.is_model_not_found_result({"provider_error": getattr(e, "body", None)}):
+                if _model_error_vendor.is_model_not_found_result(e):
                     raise                                   # parameter healing cannot repair a missing model
                 if _adapter_healing_refused_after_admission(e):
                     raise                                   # unknown outcome: no second write
@@ -3455,6 +3466,8 @@ def _call_once(model, prompt, max_tokens=None, system=None, reasoning=None, sche
                         # strict schema keeps being dropped needs the text the provider actually sent, not a
                         # prefix that stops before the diagnosis.
                         base.setdefault("dropped_why", {})[_rung] = str(e)
+                        if _rung == "reasoning_effort":
+                            _eff_unhonored = True
                         if _rung == "response_format":
                             from .schema import remember_rejected_vendor_format
                             remember_rejected_vendor_format("openai" if prov == "openai" else "compat", raw, "chat")
@@ -3510,13 +3523,16 @@ def _call_once(model, prompt, max_tokens=None, system=None, reasoning=None, sche
                 _anthropic_reply_error = "Original schema violation: " + _shape_why
                 _anthropic_schema_violation = True
                 _result_error_type = "SchemaViolation"
-        return {**base, "text": text, "in_tok": in_tok, "out_tok": out_tok, "latency": dt, "cost": cost,
+        from ...manage.admission.admission_accessors import resolve_retained_usage_record as retained_usage_record
+        return {**base, **retained_usage_record(m if spec["kind"] == "anthropic" else r),
+                "text": text, "in_tok": in_tok, "out_tok": out_tok, "latency": dt, "cost": cost,
                 "cache_read_tok": _cache_read, "cache_write_tok": _cache_write,   # prompt-cache usage (feeds the receipt + reconcile)
                 "effort": _effort_sent,   # the reasoning_effort ACTUALLY sent (post heal/drop) = chosen_effort — the metered
                 #                           twin of the lane's applied-effort, so a pinned/metered_only row is verifiable
                 # GUARDRAIL A per-call surface: the caller's requested tier, the effort truly chosen, and whether the pin
                 # could NOT be honored — so spendrails/warden can READ and ABORT on it per call, not just via the counter.
                 "requested_effort": _eff_requested, "chosen_effort": _effort_sent, "effort_unhonored": _eff_unhonored,
+                "setting_warnings": base.get("dropped_why", {}),
                 "finish_reason": _finish, "executor": "api", "error": _anthropic_reply_error,
                 "error_type": _result_error_type,
                 "schema_fallback_reason": _anthropic_schema_fallback_reason,
@@ -3554,10 +3570,14 @@ def _call_once(model, prompt, max_tokens=None, system=None, reasoning=None, sche
                 if _lg.resolve_is_deliberate_stop(_le):         # a propagated spend refusal / deadline is NEVER swallowed
                     raise
                 # else best-effort: a transient learn failure never turns the 429 result into a crash
+        from ... import models as send_model_catalog
+        from ...manage.admission.admission_accessors import resolve_account_provider_error_usage as account_provider_error_usage
+        charged_usage = account_provider_error_usage(e, raw, locals().get("kw", {}))
         # TRANSPARENT TO THE CONSUMER: this is the metered API path (a lane miss/error is returned earlier with
         # executor=<lane>), so say `executor="api"` — a caller can now tell lane-vs-API from the result alone.
         # `cause` surfaces the real reason behind a generic wrapper (e.g. 'Connection error.' ← 'ConnectTimeout').
-        return {**base, "latency": time.monotonic() - t0 if t0 is not None else None, "error": str(e), "error_type": type(e).__name__,
+        return {**base, **charged_usage, "latency": time.monotonic() - t0 if t0 is not None else None,
+                "error": str(e), "error_type": type(e).__name__,
                 "error_module": type(e).__module__, "error_origin": _exception_origin_frame(e),
                 "failure_kind": _failure_kind,
                 "status_code": _status, "provider_error": _perr, "error_code": getattr(e, "code", None), "retry_after": _retry,

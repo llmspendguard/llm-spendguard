@@ -145,7 +145,8 @@ def test_one_shot_gemini_lane_uses_recorded_successor_with_notice():
 def test_agentic_route_estimate_uses_served_same_vendor_model():
     classification = {"provider": "gemini", "kind": "agentic"}
     spec = {"provider": "gemini", "agentic": True, "exec": "agy"}
-    with (patch.object(delegate_router, "_model_for_plan", return_value=f"{GEMINI_OLD}-xhigh"),
+    with (patch.object(vendor_call, "_warned_successor_pairs", set()),
+          patch.object(delegate_router, "_model_for_plan", return_value=f"{GEMINI_OLD}-xhigh"),
           patch.object(delegate_router.lane_registry, "lane_spec", return_value=spec),
           patch.object(reference_data_accessors, "resolve_lane_listing_model_ids", return_value=GEMINI_LISTING),
           patch.object(reference_data_accessors, "resolve_lane_model_ids", return_value=[]),
@@ -221,7 +222,9 @@ def test_named_vendor_stays_named_when_successor_is_unavailable():
           patch("spendguard.store.reference_data.model_record", return_value={})):
         used, notice = vendor_call.resolve_unserved_model(
             "gemini", GEMINI_OLD, reason="not_served_on_lane", target_lane="gemini")
-    assert used == GEMINI_OLD and notice is None
+    assert used == GEMINI_OLD
+    assert notice["requested_model"] == GEMINI_OLD and notice["model_used"] == GEMINI_OLD
+    assert notice["reason"] == "not_served_on_lane"
 
 
 if __name__ == "__main__":

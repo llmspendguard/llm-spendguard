@@ -35,8 +35,8 @@ def reprice_unpriced(model=None, apply=False, actor="reprice"):
     if current_ledger_writer_connection() is None:
         return run_ledger_write(lambda: reprice_unpriced(model, apply, actor))
     led = _admission_accessors.resolve__ledger()
-    sql = "SELECT id FROM spend_events WHERE cost_basis=?"
-    args = [BASIS_UNPRICED]
+    sql = "SELECT id FROM spend_events WHERE cost_basis IN (?,?)"
+    args = [BASIS_UNPRICED, "price_estimate"]
     if model:
         sql += " AND model=?"
         args.append(model)
@@ -81,6 +81,11 @@ def reprice_unpriced(model=None, apply=False, actor="reprice"):
                 led.update(p["id"], p["_changes"], actor=actor, reason="reprice: model now priceable")
             elif p.get("method") == "adjust":
                 led.adjust(p["id"], p["_changes"], actor=actor, reason="reprice: model now priceable")
+        # The intent corpus owns a second projection of these same finished
+        # calls. Replace its provisional amounts through its mutation owner too,
+        # so intent caps see the new rate without creating another usage row.
+        from spendguard.store.call_corpus import reprice_completed_call_estimates
+        reprice_completed_call_estimates(model)
     for p in plan:
         p.pop("_changes", None)                           # internal build detail — not part of the returned plan
     return plan

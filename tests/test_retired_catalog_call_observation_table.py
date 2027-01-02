@@ -43,6 +43,7 @@ TOKEN_PATTERN = r'(?s).'
 AUTHORED_CASE_CEILING = 1000
 FIXTURE = pathlib.Path(__file__).parent / 'fixtures' / 'retired_catalog_call_observation_table.jsonl'
 LEGACY_UNPRICED_REFUSAL_REASON = 'The unpriced effective model is refused for a single call by default.'
+ESTIMATED_BUDGET_REFUSAL_REASON = 'The effective model has no published price; a current same-kind price estimate exceeds the realtime budget.'
 ADMITTED_UNPRICED_ROW_GAP_REASON = 'The uncapped unpriced effective model is admitted, but no call row records the requested id.'
 
 
@@ -60,7 +61,8 @@ def observe_retired_catalog_call(synced, evidence, priced, substitute_priced, sp
     substitute_record = {'id': SUBSTITUTE, 'provider': PROVIDER}
     if substitute_priced:
         substitute_record['price'] = TARGET_RATE
-    records = {REQUESTED: requested_record, TARGET: target_record, SUBSTITUTE: substitute_record}
+    records = {**model_catalog.all_records(), REQUESTED: requested_record,
+               TARGET: target_record, SUBSTITUTE: substitute_record}
     facts = {REQUESTED: {'served_substitute': (SUBSTITUTE, 1.0, 'fixture:: substitute', True)}} if evidence in ('substitute', 'identity+substitute', 'link+substitute') else {REQUESTED: {'served_substitute': ('', 1.0, 'fixture', True)}}
     if target_stale:
         facts[TARGET] = {'served_substitute': (SUBSTITUTE, 1.0, 'fixture:: substitute', True)}
@@ -205,8 +207,10 @@ def regenerate_retired_catalog_observation_fixture(destination):
         else:
             raise ValueError(f'Unknown catalog observation kind: {kind}')
         updated = {**row, 'observed': observed}
-        if row.get('reason') in (LEGACY_UNPRICED_REFUSAL_REASON, ADMITTED_UNPRICED_ROW_GAP_REASON) and observed['result_error'] is None:
-            updated['reason'] = ADMITTED_UNPRICED_ROW_GAP_REASON
+        if row.get('reason') in (LEGACY_UNPRICED_REFUSAL_REASON, ADMITTED_UNPRICED_ROW_GAP_REASON, ESTIMATED_BUDGET_REFUSAL_REASON):
+            assert observed['result_error'] == 'SpendGateRefused', observed
+            assert 'estimated' in observed['refusal'], observed
+            updated['reason'] = ESTIMATED_BUDGET_REFUSAL_REASON
         return updated
     with ThreadPoolExecutor(max_workers=OBSERVATION_WORKERS) as executor:
         output = ''.join(json.dumps(row, sort_keys=True) + '\n' for row in executor.map(observe_row, rows))
@@ -307,7 +311,9 @@ def verify_retired_catalog_call_observation_table():
                 assert dispatched['notice_model_used'] == TARGET, (condition, dispatched)
             else:
                 assert actual['result_error'] == 'SpendGateRefused', (condition, actual)
-                assert actual['guard_estimates'] == [[TARGET, None]], (condition, actual)
+                assert actual['guard_estimates'][0][0] == TARGET, (condition, actual)
+                assert actual['guard_estimates'][0][1] > CEILING, (condition, actual)
+                assert 'estimated' in actual['refusal'], (condition, actual)
 
 
 if __name__ == '__main__':

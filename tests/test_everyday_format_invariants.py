@@ -46,6 +46,8 @@ def test_decorated_schema_keeps_existing_vendor_enforcement_for_every_text_model
     )
     catalog = catalog_seed_document(read_only=True)
     for model, record in catalog["models"].items():
+        if (record.get("availability") or {}).get("answer_only"):
+            continue  # Historical answers have no inference format contract.
         kind = record.get("provider")
         if kind not in ("openai", "anthropic") or record.get("capabilities", {}).get("mode") == "embedding":
             continue
@@ -75,6 +77,8 @@ def test_every_text_route_uses_its_recorded_format_and_annotations_need_no_promp
                   "answer": {"type": "string", "default": "example", "examples": ["example"]}},
               "required": ["answer"]}
     for model, record in catalog["models"].items():
+        if (record.get("availability") or {}).get("answer_only"):
+            continue  # Historical answers have no inference format contract.
         if routes[model].get("_model", {}).get("status") == "not_text_model":
             continue
         kind = record["provider"] if record["provider"] in ("openai", "anthropic") else "compat"
@@ -165,6 +169,8 @@ def test_vendor_word_subsets_preserve_unenforced_caller_rules():
     catalog = catalog_seed_document(read_only=True)
     limits_by_vendor = catalog["structured_formats"]["vendor_schema_words"]
     for model, record in catalog["models"].items():
+        if (record.get("availability") or {}).get("answer_only"):
+            continue  # Historical answers have no inference format contract.
         vendor = record["provider"]
         if vendor not in limits_by_vendor:
             continue

@@ -131,17 +131,16 @@ def _probe_default(provider):
     caller then falls back to the cheapest LIVE-served model. reliability.probe_models config still overrides."""
     from ... import model_catalog
     best = None
-    for rid, rec in model_catalog.all_records().items():
+    for rid, rec in model_catalog.all_records(offered_only=True).items():
         if rec.get("provider") != provider:
-            continue
-        if rec.get("successor") or rec.get("retired_alias_of"):
             continue
         caps = rec.get("capabilities")
         if not isinstance(caps, dict) or caps.get("mode") != "chat":
             continue          # Reachability uses the declared chat class; specialized endpoints are not chat targets.
         out = (rec.get("price") or {}).get("out")
-        if out is not None and (best is None or out < best[0]):
-            best = (out, rec.get("metered_id") or rid)
+        rank = ((rec.get("availability") or {}).get("state", "current") != "current", out)
+        if out is not None and (best is None or rank < best[0]):
+            best = (rank, rec.get("metered_id") or rid)
     return best[1] if best else None
 
 
@@ -1549,8 +1548,8 @@ def acceptance_metered_model_choice(provider, configured_model):
                                 and acceptance_model_output_bound(configured_model, provider)[0] is not None):
         return configured_model, None
     candidates = []
-    for identifier, record in all_records().items():
-        if record.get("provider") != provider or record.get("retired_alias_of") or record.get("successor"):
+    for identifier, record in all_records(offered_only=True).items():
+        if record.get("provider") != provider:
             continue
         if (record.get("capabilities") or {}).get("mode") != "chat":
             continue
@@ -1561,10 +1560,11 @@ def acceptance_metered_model_choice(provider, configured_model):
             continue
         price = price_for_date_from_record(record) or {}
         if isinstance(price.get("in_"), (int, float)) and isinstance(price.get("out"), (int, float)):
-            candidates.append((price["in_"] + price["out"], price["out"], price["in_"], model))
+            current_rank = int((record.get("availability") or {}).get("state", "current") != "current")
+            candidates.append((current_rank, price["in_"] + price["out"], price["out"], price["in_"], model))
     if not candidates:
         return configured_model, None
-    selected = min(candidates)[3]
+    selected = min(candidates)[4]
     return selected, (f"replaced configured {provider}:{configured_model} with {provider}:{selected}: "
                       "configured model lacks a catalog input window or output bound")
 

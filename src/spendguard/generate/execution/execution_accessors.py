@@ -196,13 +196,13 @@ class Result:
     __slots__ = ("kind", "_text", "vendor", "model", "stop_reason", "in_tok", "out_tok", "cost",
                  "latency", "error", "prompt_sha", "run_id", "ts", "purpose", "payload",
                  "http_status", "provider_error", "attempts", "text_head",
-                 "in_tok_basis", "prompt_consumption",
+                 "in_tok_basis", "prompt_consumption", "substitution_notice", "setting_warnings",
                  "requested_deadline_s", "applied_deadline_s", "deadline_basis", "deadline_ceiling_s")
 
     def __init__(self, kind, vendor, model, text=None, stop_reason=None, in_tok=None, out_tok=None, cost=None,
                  latency=0.0, error=None, prompt_sha="", purpose="", payload=None,
                  http_status=None, provider_error=None, attempts=1, text_head=None,
-                 in_tok_basis=None, prompt_consumption=None,
+                 in_tok_basis=None, prompt_consumption=None, substitution_notice=None, setting_warnings=None,
                  requested_deadline_s=None, applied_deadline_s=None, deadline_basis=None, deadline_ceiling_s=None):
         if kind not in KINDS:
             raise ValueError(f"unknown result kind {kind!r} — one of {KINDS}")
@@ -214,6 +214,7 @@ class Result:
         # Set on plan-lane calls: whether in_tok is reported or estimated, and whether the vendor consumed the
         # whole prompt (verified_whole | not_consumed_whole | not_verifiable).
         self.in_tok_basis, self.prompt_consumption = in_tok_basis, prompt_consumption
+        self.substitution_notice, self.setting_warnings = substitution_notice, setting_warnings
         self.text_head = (text_head if text_head is not None else (text or ""))[:200]
         # Deadline truth the adapter reported: what the caller asked, what was applied, why, and the declared
         # ceiling when it reduced the ask — so a fan/ask caller is told the same way adapters.call tells its own.
@@ -257,6 +258,8 @@ class Result:
                 "http_status": self.http_status, "provider_error": self.provider_error,
                 "attempts": self.attempts, "text_head": self.text_head,
                 "in_tok_basis": self.in_tok_basis, "prompt_consumption": self.prompt_consumption,
+                **{key: getattr(self, key) for key in ("substitution_notice", "setting_warnings")
+                   if getattr(self, key) is not None},
                 **self.deadline_fields}
 
     def __repr__(self):
@@ -807,6 +810,18 @@ def set_served_check_resolver(resolver):
 def resolve_served_check(*args, **kwargs):
     return _invoke_execution_resolver(_served_check_resolver, "execution_accessors.served_check resolver not wired", args, kwargs)
 
+_request_successor_resolver = None
+
+
+def set_request_successor_resolver(resolver):
+    global _request_successor_resolver
+    with _execution_accessor_lock:
+        _request_successor_resolver = _bind_execution_accessor(resolver)
+
+
+def resolve_request_model_successor(*args, **kwargs):
+    return _invoke_execution_resolver(_request_successor_resolver, "execution_accessors.request_successor resolver not wired", args, kwargs)
+
 _lane_metering_refusal_resolver = None
 
 
@@ -885,3 +900,24 @@ def _preflight_unknown_model_hint(error, provider, requested_model):
         return ""
     same, _ = resolve_closest_served(provider, requested_model)
     return f"  (did you mean {same!r} — the currently-served same model?)" if same and same != requested_model else ""
+
+
+_parse_model_request_specs_resolver = None
+
+
+def set_parse_model_request_specs_resolver(resolver):
+    """Wire the execution owner's fixed-format vendor/model panel parser."""
+    global _parse_model_request_specs_resolver
+    with _execution_accessor_lock:
+        _parse_model_request_specs_resolver = _bind_execution_accessor(resolver)
+
+
+def resolve_parse_model_request_specs(*args, **kwargs):
+    """Parse request identities through the same execution seam used for dispatch.
+
+    Interface callers need no catalogue or transport-owner import to decode a
+    panel. This only parses the declared spelling; successor decisions remain
+    with the existing request resolver and run before request construction.
+    """
+    return _invoke_execution_resolver(_parse_model_request_specs_resolver,
+        "execution_accessors.parse_model_request_specs resolver not wired", args, kwargs)

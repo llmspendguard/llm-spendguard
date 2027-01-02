@@ -20,6 +20,7 @@ from _runner_budget_calibration import scaled_test_hang_guard_seconds
 
 
 TASK_COUNT = 300
+BULK_WIDTH_PRICING_PROVIDER = "openai"
 BULK_FIRST_TASK_INDEX = 0
 SMALL_PLAN_CAPACITY = 5
 LARGE_PLAN_CAPACITY = 40
@@ -156,7 +157,7 @@ def run_stand_in_plan(capacity, *, requested_workers=None, saved_workers=None, c
         stack.enter_context(patch.object(dispatch, "lane_free", side_effect=lambda lane: capacity or TASK_COUNT))
         stack.enter_context(patch.object(dispatch, "acquire_or_none", side_effect=plan.acquire))
         stack.enter_context(patch.object(dispatch, "release", side_effect=plan.release))
-        stack.enter_context(patch.object(reference_data_accessors, "resolve_lane_provider", return_value="provider"))
+        stack.enter_context(patch.object(reference_data_accessors, "resolve_lane_provider", return_value=BULK_WIDTH_PRICING_PROVIDER))
         stack.enter_context(patch.object(execution_accessors, "resolve__lane_cooling", return_value=False))
         stack.enter_context(patch.object(execution_accessors, "resolve_call", side_effect=plan.call))
         if skip_bulk_gate:

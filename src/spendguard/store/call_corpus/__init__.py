@@ -1,6 +1,9 @@
 from spendguard.domain_context_surface import install_domain_context_surface
 
 install_domain_context_surface(globals(), {
+    "retained_batch_substitutions": "spendguard.store.call_corpus.callio:retained_batch_substitutions",
+    "batch_collection_recovery_facts": "spendguard.store.call_corpus.callio:batch_collection_recovery_facts",
+    "reprice_completed_call_estimates": "spendguard.store.call_corpus.calls:reprice_completed_call_estimates",
     "authorize_compressed_text_read": "spendguard.store.call_corpus.content_compression:authorize_compressed_text_read",
     "trace_compressed_statement_execution": "spendguard.store.call_corpus.content_compression:trace_compressed_statement_execution",
     "read_compressed_base_model": "spendguard.store.call_corpus.content_compression:read_compressed_base_model",

@@ -1,7 +1,7 @@
 """Cat-1 spend/trust guards — the NEW honest behaviors from the medium sweep, made un-regressable:
 
-  * crossllm.ask REFUSES (BudgetRefused) when a metered vendor is UNPRICEABLE and a budget_usd is set — an
-    unknown price estimates to $0, and a $0 estimate must never sail past a budget and then spend unbounded.
+  * crossllm.ask bounds missing published prices with current same-kind catalogue rates. The estimated amount
+    counts toward budget_usd; a missing vendor price must never become a $0 budget bypass.
   * trust.cmd exits NON-ZERO (3) when provider billing could not be fetched ('unknown'), so a scheduled/CI run
     never reads a failed verification as success; and trust.trust_report SURFACES a server crosscheck error instead of
     dropping it (an unverified server side is not a healthy one).
@@ -35,22 +35,24 @@ def ck(label, cond, extra=""):
     print(f"  [{'OK' if cond else 'FAIL'}] {label}{('  — ' + extra) if extra and not cond else ''}")
 
 
-# ── crossllm: an UNPRICEABLE metered vendor is refused under a budget (the $0-bypass fix) ─────────────────────
+# ── crossllm: a missing published price uses a labelled catalogue bound under a budget ─────────────────────
 crossllm._is_metered = lambda vendor: True                    # every vendor bills (no $0 lane)
 crossllm.pricing.realtime_cost = lambda *a, **k: None         # price UNKNOWN for every model
 
-est, detail, unpriced = crossllm._estimate_metered([("acme", "mystery-1")], "hello", None, 100)
-ck("_estimate_metered lists an unpriceable metered vendor in `unpriced`",
-   unpriced == ["acme"] and detail == {"acme": None} and est == 0.0, f"got {(est, detail, unpriced)}")
+basis = {}
+est, detail, unpriced = crossllm._estimate_metered([("acme", "mystery-1")], "hello", None, 100, basis)
+ck("_estimate_metered gives an unknown vendor a positive current catalogue estimate",
+   not unpriced and est > 0 and detail == {"acme": est} and "whole catalogue" in basis["acme"],
+   f"got {(est, detail, unpriced, basis)}")
 
 refused = None
 try:
     crossllm.ask("hello", vendors=["acme:mystery-1"], budget_usd=0.50)
 except BudgetRefused as e:
     refused = e
-ck("ask(budget_usd=...) REFUSES when a metered vendor is unpriced (no $0 bypass)", refused is not None)
-ck("the refusal names the unpriced vendor + says the price is UNKNOWN",
-   refused is not None and refused.unpriced == ["acme"] and "UNKNOWN price" in str(refused))
+ck("ask(budget_usd=...) REFUSES when the current catalogue estimate exceeds the cap", refused is not None)
+ck("the refusal names the vendor + says the amount is estimated",
+   refused is not None and not refused.unpriced and "acme" in str(refused) and "estimated" in str(refused))
 
 # a PRICED vendor over budget is refused for the honest 'exceeds' reason (not the unpriced one)
 crossllm.pricing.realtime_cost = lambda *a, **k: 9.99

@@ -58,7 +58,8 @@ def main():
 
     # An unexpected pricing error refuses rather than silently skipping the cost check.
     real_cost, real_usd = gate.pricing.realtime_cost, gate._rt_precheck_usd
-    gate.pricing.realtime_cost = lambda *a, **k: (_ for _ in ()).throw(KeyError("no price for 'mystery-model'"))
+    real_estimator = gate.pricing.estimated_model_token_cost
+    gate.pricing.estimated_model_token_cost = lambda *a, **k: (_ for _ in ()).throw(KeyError("no price for 'mystery-model'"))
     gate._rt_precheck_usd = lambda *a, **k: None
     try:
         try:
@@ -68,6 +69,7 @@ def main():
         else:
             c.ck("pricing error refuses with its cause", False)
     finally:
+        gate.pricing.estimated_model_token_cost = real_estimator
         gate.pricing.realtime_cost, gate._rt_precheck_usd = real_cost, real_usd
 
     # a DELIBERATE stop from pricing still PROPAGATES out of the precheck (never downgraded to a $0 estimate)

@@ -2,6 +2,24 @@
 
 All notable changes to **llm-spendguard**. Format loosely follows Keep a Changelog; dates are UTC.
 
+## [0.16.102] — 2027-01-02
+
+### Added
+- **Every known model has an answer for the day its vendor stops it.** The catalog names a successor at the same vendor,
+  or the reason there is none, for every older chat, plan, embedding and image model. A successor is used only once the
+  vendor has stopped the old model, keeps the requested effort level, and the caller is told.
+
+### Fixed
+- **Use of a model without a known price counts toward every budget after the call too,** as a labelled estimate. A later
+  price or bill replaces it, including an estimate already corrected to a known price. Corrections remain in the record.
+- **A refusal or error the vendor charged for is never sent again by itself.** Its usage is recorded once, including
+  streaming, vision, embedding and bulk calls, and the caller is told.
+- **A vendor's "no such model" code is recognised in every form it is sent,** so the successor is used.
+- **Replacement notices stay with batch jobs** submitted through chat and embedding helpers and are repeated after
+  a restart. A missing successor is never offered again as its own recovery request.
+- **A delegated job names the model that did the work first,** and the planned one when it differs. JSON execution
+  returns one document with both models.
+
 ## [0.16.101] — 2026-12-31
 
 ### Changed
