@@ -359,17 +359,10 @@ def _estimate_route(task, files, classification, intent):
         return {"error": notice["error"], "model": model, "substitution_notice": notice}
     in_tok, out_tok, out_basis = _estimated_tokens(task, files, spec["provider"], model, intent)
     try:
-        try:
-            est_value = pricing.realtime_cost(model, in_tok, out_tok, provider=spec["provider"])
-        except KeyError:
-            est_value = None
-        price_basis = None
-        if est_value is None:
-            card, price_basis = pricing.price_or_estimated_bound(model, spec["provider"])
-            est_value = pricing.price_card_token_cost(card, in_tok, out_tok, 0, False, model=model)
+        est_value, price_basis = pricing.estimated_model_token_cost(model, spec["provider"], in_tok, out_tok)
     except pricing.PriceUnknownError:
         est_value = None
-        price_basis = "price not known: no priced current model of this vendor and kind; plan execution remains available"
+        price_basis = "price not known: no priced current model of this kind in the catalogue; plan execution remains available"
     ratio = _measured_claude_overage_ratio()
     return {"plan": plan, "model": model, "substitution_notice": notice,
             "input_tokens": in_tok, "output_tokens": out_tok,
@@ -551,13 +544,9 @@ def _served_delegate_model_value(execution, estimate, provider, input_tokens, ou
         note = f"; requested {requested_model}, which the executor did not run"
     model = served_model or requested_model
     try:
-        value = pricing.realtime_cost(model, input_tokens, output_tokens, provider=provider)
-        basis = None
+        value, basis = pricing.estimated_model_token_cost(model, provider, input_tokens, output_tokens)
     except pricing.PriceUnknownError:
-        try:
-            value, basis = pricing.estimated_model_token_cost(model, provider, input_tokens, output_tokens)
-        except pricing.PriceUnknownError:
-            value, basis = None, estimate.get("price_basis") or "price not known"
+        value, basis = None, estimate.get("price_basis") or "price not known"
     if basis:
         note += f"; {basis}"
     return served_model or DELEGATE_MODEL_NOT_REPORTED, float(value) if value is not None else None, note
@@ -814,6 +803,28 @@ def delegate_task(task, files=None, intent=None, provider="auto", execute=False,
         changed_files=changed_files, max_lines=max_lines)
 
 
+def _execute_delegate_cli_request(args, files):
+    """Select inline estimation, one-shot execution, or durable agentic handoff."""
+    classification = {}
+    if args.yes and not args.estimate:
+        classification = classify_task(args.task, files=files, provider=args.provider)
+        if classification.get("kind") == "agentic":
+            started = start_delegate_job(args.task, files=files, intent=args.intent, provider=args.provider,
+                                         cwd=args.cwd, timeout=args.timeout, warm=args.warm, detached=True,
+                                         max_lines=args.max_lines)
+            result = (wait_for_delegate_job_handoff(started["job_id"])
+                      if started.get("state") == "running" else started)
+        else:
+            result = delegate_task(args.task, files=files, intent=args.intent, provider=args.provider,
+                                   execute=True, timeout=args.timeout, cwd=args.cwd, warm=args.warm,
+                                   max_lines=args.max_lines)
+    else:
+        result = delegate_task(args.task, files=files, intent=args.intent, provider=args.provider,
+                               execute=False, timeout=args.timeout, cwd=args.cwd, warm=args.warm,
+                               max_lines=args.max_lines)
+    return result, classification
+
+
 def delegate_cli(argv=None):
     import argparse
     from spendguard.platform import platform_accessors as _platform_accessors
@@ -898,23 +909,7 @@ def delegate_cli(argv=None):
     if release_warning:
         print(release_warning, file=diagnostic_stream)
     files = [p for p in (args.files or "").split(",") if p]
-    classification = {}
-    if args.yes and not args.estimate:
-        classification = classify_task(args.task, files=files, provider=args.provider)
-        if classification.get("kind") == "agentic":
-            started = start_delegate_job(args.task, files=files, intent=args.intent, provider=args.provider,
-                                         cwd=args.cwd, timeout=args.timeout, warm=args.warm, detached=True,
-                                         max_lines=args.max_lines)
-            result = (wait_for_delegate_job_handoff(started["job_id"])
-                      if started.get("state") == "running" else started)
-        else:
-            result = delegate_task(args.task, files=files, intent=args.intent, provider=args.provider,
-                                   execute=True, timeout=args.timeout, cwd=args.cwd, warm=args.warm,
-                                   max_lines=args.max_lines)
-    else:
-        result = delegate_task(args.task, files=files, intent=args.intent, provider=args.provider,
-                               execute=False, timeout=args.timeout, cwd=args.cwd, warm=args.warm,
-                               max_lines=args.max_lines)
+    result, classification = _execute_delegate_cli_request(args, files)
     classification = result.get("classification") or classification
     estimate = result.get("estimate") or {}
     if result["status"] != "executed":

@@ -1718,6 +1718,28 @@ _execution_accessors.set_fan_out_resolver(lambda *a, **k: fan_out(*a, **k))
 _execution_accessors.set_first_ok_resolver(lambda *a, **k: first_ok(*a, **k))
 _execution_accessors.set_list_models_resolver(lambda *a, **k: list_models(*a, **k))
 _execution_accessors.set_served_check_resolver(lambda *a, **k: served_check(*a, **k))
+def parse_model_request_specs(vendors):
+    """Accept ["vendor:model", ...] or [("vendor","model"), ...]; return [(vendor, model)]. A model id may itself
+    contain ':' (some providers namespace) — only the FIRST ':' splits vendor from model."""
+    out = []
+    for v in vendors:
+        if isinstance(v, (tuple, list)):
+            if len(v) != 2:
+                raise ValueError(f"vendor spec {v!r} must be (vendor, model)")
+            out.append((str(v[0]).strip(), str(v[1]).strip()))
+        elif isinstance(v, str) and ":" in v:
+            vendor, model = v.split(":", 1)
+            out.append((vendor.strip(), model.strip()))
+        else:
+            raise ValueError(f"vendor spec {v!r} must be 'vendor:model' or (vendor, model)")
+    if not out:
+        raise ValueError("ask() needs at least one vendor — pass vendors=['vendor:model', ...] or set a default "
+                         "panel in config `ask.default_vendors` (env SPENDGUARD_ASK_DEFAULT_VENDORS)")
+    return out
+
+
+_execution_accessors.set_parse_model_request_specs_resolver(parse_model_request_specs)
+request_successor = resolve_request_successor
 _execution_accessors.set_request_successor_resolver(lambda *a, **k: resolve_request_successor(*a, **k))
 
 

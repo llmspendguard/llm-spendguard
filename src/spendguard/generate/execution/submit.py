@@ -22,7 +22,7 @@ import math
 import time
 import traceback
 
-from ...pricing import batch_cost, realtime_cost, normalize
+from ...pricing import normalize
 from ... import pricing
 from ... import bulk_resilience, config
 from .execution_accessors import (
@@ -160,6 +160,22 @@ def estimate_openai_batch_row(row, fallback_model=None, *, intent=None, declared
                 out_basis=basis, media_units=media_units)
 
 
+def _price_submission_model_totals(by_model, provider, batch):
+    """Price each model's own token total before combining the job estimate.
+
+    Both submission modes use the common current-card bound when a rate is missing.
+    Retain that basis per model and at the job level so the cap and audit agree.
+    """
+    rows, bases = [], []
+    for model, slot in by_model.items():
+        amount, basis = pricing.estimated_model_token_cost(model, provider, slot["in"], slot["out"], batch=batch)
+        row = {"model": normalize(model), "requests": slot["n"], "in_tok": slot["in"], "cost": amount,
+               "price_basis": basis or "published rate"}
+        rows.append(row)
+        bases.append(basis or "published rate")
+    return rows, bases
+
+
 def estimate_submission_jsonl_cost(jsonl_path, model, batch=True, avg_out_tokens=None, provider="openai", intent=None):
     """Project cost of a /v1/chat/completions batch .jsonl. No paid calls.
 
@@ -168,10 +184,16 @@ def estimate_submission_jsonl_cost(jsonl_path, model, batch=True, avg_out_tokens
 
     OUTPUT is estimated by the measured/declared/ceiling basis (expected_output.batch_output_estimate, keyed by
     `intent`), NOT the send ceiling — the ceiling over-stated ~100x and made the cap unusable. A caller's measured
-    `avg_out_tokens` declares expected output per request, like Anthropic's `expected_out_tokens`."""
+    `avg_out_tokens` declares expected output per request, like Anthropic's `expected_out_tokens`.
+
+    Every model is counted and priced separately before totals are combined. Missing
+    published rates use the shared current same-kind bound, including batch jobs.
+    The per-model rows retain each price basis; the job also exposes an estimated
+    basis when any row uses one. The cap consumes the same summed amount as the
+    audit record, so an estimated rate cannot escape admission or appear as free.
+    """
     in_tok = 0
     out_est = 0        # Σ per-request EXPECTED output (measured/declared/ceiling basis) — the realistic estimate, NOT the ceiling
-    media = False
     img = 0
     out_basis = "unknown"      # bound BEFORE the loop: an empty/blank-only .jsonl left it undefined and the
                                # return line raised UnboundLocalError — a crash instead of "0 requests"
@@ -197,42 +219,20 @@ def estimate_submission_jsonl_cost(jsonl_path, model, batch=True, avg_out_tokens
         row = json.loads(line)
         measured = estimate_openai_batch_row(row, model, intent=intent, declared_out=declared, provider=provider)
         row_model = measured["model"]
-        slot = by_model.setdefault(row_model, {"in": 0, "out": 0, "n": 0, "embedding": True})
-        slot["embedding"] = slot["embedding"] and measured["out_basis"] == EMBEDDING_OUTPUT_BASIS
+        slot = by_model.setdefault(row_model, {"in": 0, "out": 0, "n": 0})
         slot["n"] += 1
         slot["in"] += measured["in_tok"]
         slot["out"] += measured["out_tok"]
         in_tok += measured["in_tok"]
         out_est += measured["out_tok"]
         img += measured["media_units"]
-        media = media or bool(measured["media_units"])
         out_basis = measured["out_basis"]
     out_tok = out_est
-    cost_fn = batch_cost if batch else realtime_cost
-    # A batch-enabled embedding model may have no published batch rate. The
-    # ordinary input rate remains a sourced estimate for a dry run; direct
-    # batch pricing still reports that the batch rate is unknown.
-    model_costs = []
-    price_bases = []
-    for mdl, slot in by_model.items():
-        m_out = slot["out"]
-        if batch:
-            card, basis = pricing.batch_job_price_card(mdl, provider, slot["in"], m_out)
-            model_cost = pricing.price_card_token_cost(card, slot["in"], m_out, 0, True, model=mdl)
-            price_basis = basis or "published rate"
-        else:
-            model_cost = cost_fn(mdl, slot["in"], m_out)
-            price_basis = "published rate"
-        model_row = {"model": normalize(mdl), "requests": slot["n"],
-                     "in_tok": slot["in"], "cost": model_cost}
-        if price_basis != "published rate":
-            model_row["price_basis"] = price_basis
-        model_costs.append(model_row)
-        price_bases.append(price_basis)
+    model_costs, price_bases = _price_submission_model_totals(by_model, provider, batch)
     cost = sum(row["cost"] for row in model_costs)
     models_seen = sorted(by_model)
     result = dict(requests=sum(slot["n"] for slot in by_model.values()),
-                in_tok=in_tok, out_tok=out_tok, cost=cost, media=media, media_units=img,
+                in_tok=in_tok, out_tok=out_tok, cost=cost, media=bool(img), media_units=img,
                 out_basis=out_basis,
                 token_basis=("char/4 heuristic — install tiktoken for accuracy" if used_heuristic else "tiktoken"),
                 model=(normalize(models_seen[0]) if len(models_seen) == 1 else normalize(model)),
@@ -604,7 +604,7 @@ def _submit_resolved_batch_jsonl(jsonl_path, model, cap_dollars, batch=True, avg
         else:
             _fix = "pack more items/request, shrink the prompt, pick a cheaper model, or raise the cap deliberately"
         raise RuntimeError(f"REFUSED: projected ${est['cost']:,.2f} > cap ${cap_dollars:,.2f} "
-                           f"(output basis '{_b}'). {_fix}.")
+                           f"(output basis '{_b}'; price basis {est.get('price_basis', 'published rate')}). {_fix}.")
     if expected_cost is not None and est["cost"] > expected_cost * overrun_tolerance:
         raise RuntimeError(f"REFUSED: projected ${est['cost']:,.2f} is "
                            f">{(overrun_tolerance - 1) * 100:.0f}% over your expected "

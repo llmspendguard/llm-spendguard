@@ -900,3 +900,24 @@ def _preflight_unknown_model_hint(error, provider, requested_model):
         return ""
     same, _ = resolve_closest_served(provider, requested_model)
     return f"  (did you mean {same!r} — the currently-served same model?)" if same and same != requested_model else ""
+
+
+_request_spec_parser_resolver = None
+
+
+def set_parse_model_request_specs_resolver(resolver):
+    """Wire the execution owner's fixed-format vendor/model panel parser."""
+    global _request_spec_parser_resolver
+    with _execution_accessor_lock:
+        _request_spec_parser_resolver = _bind_execution_accessor(resolver)
+
+
+def resolve_parse_model_request_specs(*args, **kwargs):
+    """Parse request identities through the same execution seam used for dispatch.
+
+    Interface callers need no catalogue or transport-owner import to decode a
+    panel. This only parses the declared spelling; successor decisions remain
+    with the existing request resolver and run before request construction.
+    """
+    return _invoke_execution_resolver(_request_spec_parser_resolver,
+        "execution_accessors.parse_model_request_specs resolver not wired", args, kwargs)

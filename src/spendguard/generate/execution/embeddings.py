@@ -4,7 +4,7 @@ import time
 from contextlib import nullcontext
 
 from ... import config
-from spendguard.store.reference_data.model_catalog import embedding_input_limits
+from spendguard.store.reference_data.model_catalog import embedding_input_limit_violation, embedding_input_limits  # noqa: F401
 from .execution_accessors import PROVIDERS
 from . import execution_accessors as _execution_accessors
 
@@ -40,8 +40,51 @@ def _embed_checkpoint_path(basename):
     return legacy_path if legacy_path.exists() else checkpoint_dir / basename
 
 
+def _scan_realtime_embedding_checkpoints(scan_dirs, report):
+    """Yield checkpoint paths and stats; report listing and per-file failures.
+
+    Batch envelopes use a separate lifecycle and are excluded by their declared
+    filename format. Both migration and retention inspect the same realtime files.
+    A missing directory is empty; other listing failures remain visible to callers.
+    """
+    import os
+    for directory in scan_dirs:
+        try:
+            names = os.listdir(str(directory))
+        except FileNotFoundError:
+            continue
+        except OSError as exc:
+            report["error"] = f"{type(exc).__name__}: {str(exc)[:80]}"
+            return
+        for name in names:
+            if not (name.startswith("embed_") and name.endswith(".jsonl")) or name.startswith("embed_batch_"):
+                continue
+            path = os.path.join(str(directory), name)
+            try:
+                if os.path.isfile(path):
+                    yield path, os.stat(path)
+            except OSError:
+                report["skipped"] += 1
+
+
 def migrate_cold_legacy_embed_checkpoints(keep_path=None):
-    """Move cold realtime checkpoints; return moved, deduplicated, retained, skipped, and error."""
+    """Move cold realtime checkpoints into the marked checkpoint directory.
+
+    Legacy files are discovered using the same realtime-envelope format as the
+    retention sweep. Batch submission envelopes remain available to their collect
+    path and never enter this migration.
+
+    Recent files are retained for the in-flight grace window; keep_path is retained
+    regardless of age. This avoids moving a file while another embedding run is
+    appending its next completed chunk.
+
+    An existing destination retains precedence. The old top-level copy is removed
+    and counted as deduplicated; otherwise the file is atomically moved. Listing
+    failures return an error, and individual filesystem failures count as skipped.
+    No failed move is reported as successful and no provider request is made here.
+    The result separates moved, deduplicated, retained and skipped counts so callers
+    can distinguish an idle migration from one that could not inspect its files.
+    """
     import os as _os
 
     checkpoint_dir = _embed_checkpoint_dir()
@@ -49,23 +92,10 @@ def migrate_cold_legacy_embed_checkpoints(keep_path=None):
     # This cutoff is compared with file modification times.
     cutoff = time.time() - EMBED_CHECKPOINT_INFLIGHT_GRACE_SECONDS
     out = {"moved": 0, "deduplicated": 0, "retained": 0, "skipped": 0, "error": None}
-    try:
-        names = _os.listdir(str(config.HOME))
-    except FileNotFoundError:
-        return out
-    except OSError as exc:
-        out["error"] = f"{type(exc).__name__}: {str(exc)[:80]}"
-        return out
-    for name in names:
-        # Batch envelopes stay at top level for collect-path safety; new ones already use the marked directory.
-        if not (name.startswith("embed_") and name.endswith(".jsonl")) or name.startswith("embed_batch_"):
-            continue
-        source = _os.path.join(str(config.HOME), name)
-        target = _os.path.join(str(checkpoint_dir), name)
+    for source, stat in _scan_realtime_embedding_checkpoints((config.HOME,), out):
+        target = _os.path.join(str(checkpoint_dir), _os.path.basename(source))
         try:
-            if not _os.path.isfile(source):
-                continue
-            if (keep and _os.path.abspath(source) == keep) or _os.stat(source).st_mtime >= cutoff:
+            if (keep and _os.path.abspath(source) == keep) or stat.st_mtime >= cutoff:
                 out["retained"] += 1
                 continue
             if _os.path.exists(target):
@@ -80,22 +110,81 @@ def migrate_cold_legacy_embed_checkpoints(keep_path=None):
 
 
 def _embed_default_model():
-    """The embed model to use when a caller passes none: the DECLARED `advisor.embed_model` (env
-    SPENDGUARD_EMBED_MODEL > config.json advisor.embed_model > the schema default, unset) when it names a model,
-    else the CATALOG's cheapest OpenAI embedding model (model_catalog.embedding_models — the SSOT for "which models
-    embed"). No embedding-model id is hardcoded at a call site; adding/retiring one is a catalog ROW. The bare
-    literal is a fail-safe used ONLY when the catalog curates no OpenAI embedding model, never the normal path."""
-    try:
-        from spendguard.store.configuration import declared_setting_value
-        declared = declared_setting_value("advisor", "embed_model")
-        if declared:
-            return declared
-        from ... import model_catalog
-        oai = model_catalog.embedding_models("openai")
-        return oai[0][1] if oai else _DEFAULT_EMBED_MODEL     # (provider, model_id), cheapest input first
-    except Exception:
-        return _DEFAULT_EMBED_MODEL
+    """Use the configured embedding model or the catalogue's current default."""
+    from ... import model_catalog
+    return model_catalog.configured_embedding_model_or_fallback(_DEFAULT_EMBED_MODEL)
 
+
+
+def _read_embedding_checkpoint_rows(checkpoint):
+    """Read a whole checkpoint once; absence is a fresh run, malformed content is an error.
+
+    Ownership is checked by the caller before any vector is restored. Keeping reading
+    separate allows an old model's file to be inspected without rewriting or consuming it.
+    """
+    if not checkpoint:
+        return []
+    import json
+    try:
+        with open(checkpoint) as stream:
+            return [json.loads(line) for line in stream if line.strip()]
+    except FileNotFoundError:
+        return []
+
+
+def _prepare_embedding_checkpoint(checkpoint, owner, keys, batch_size, result):
+    """Restore vectors only from a checkpoint owned by this model and dimensions.
+
+    Every row is inspected, including keys outside this request. An incompatible
+    original remains untouched; a deterministic sibling starts the replacement's
+    vector space. The sibling is independently checked before restoring any row.
+    The result names the new file and tells the caller to recreate stored vectors.
+    Automatic multi-request checkpoints retain migration and retention behavior;
+    a small request without an explicit checkpoint creates no file.
+
+    Ownership includes the effective model and requested dimensions. A content hash
+    identifies the input, not the vector space: matching text alone cannot authorize
+    reuse after a model change. Historical rows without ownership are incompatible
+    too, because their vector space cannot be established from the file.
+
+    The sibling name is derived from the complete owner mapping. Retrying the same
+    replacement therefore resumes its own work rather than creating another file.
+    Neither inspection nor choosing a sibling writes the original checkpoint.
+    A sibling with conflicting ownership is an error; it is never silently reset.
+    The returned checkpoint can therefore differ from the caller's supplied path.
+    Callers must retain that returned path when reporting progress or retrying.
+    Rows for inputs outside this request still participate in ownership validation,
+    because later requests may reuse those rows from the same checkpoint.
+    Vector length alone never establishes that two owners share a vector space.
+
+    Restoration happens only after both ownership checks. Appending new vectors is
+    the embedding loop's responsibility, after the provider returns them. This
+    keeps checkpoint selection independent of transport retries and prevents an
+    empty or failed response from claiming ownership of an existing vector file.
+    """
+    import json as _json, hashlib as _hl
+    if checkpoint is None and len(keys) > batch_size:
+        _ck = _hl.sha256(f"{owner['model']}|{len(keys)}|{keys[0]}|{keys[-1]}".encode()).hexdigest()[:10]
+        checkpoint = str(_embed_checkpoint_path(f"embed_{owner['model']}_{_ck}.jsonl"))  # durable by default for a multi-request run
+        try:
+            migrate_cold_legacy_embed_checkpoints(keep_path=checkpoint)
+            gc_embed_checkpoints(apply=True, keep_path=checkpoint, include_legacy_top_level=False)  # BOUND the marked
+        except Exception:                                             # OWN temp files (unlike codex's, which is why that
+            pass                                                      # gc is opt-in). A gc failure never breaks the run.
+    rows = _read_embedding_checkpoint_rows(checkpoint)
+    if any(row.get("owner") != owner for row in rows):
+        from pathlib import Path
+        original_checkpoint = Path(checkpoint)
+        identity = _hl.sha256(_json.dumps(owner, sort_keys=True).encode()).hexdigest()
+        checkpoint = original_checkpoint.with_name(f"{original_checkpoint.stem}.{identity}{original_checkpoint.suffix}")
+        result["checkpoint_notice"] = (
+            f"Checkpoint {original_checkpoint} belongs to another model or dimensions; left untouched. "
+            f"Starting {checkpoint}. Stored vectors must be made again with the new model.")
+        rows = _read_embedding_checkpoint_rows(checkpoint)
+    if any(row.get("owner") != owner for row in rows):
+        raise ValueError("checkpoint ownership does not match the requested model")
+    done = {row["k"]: row["v"] for row in rows}
+    return checkpoint, done
 
 
 def embed(texts, model=None, *, dimensions=None, max_batch=None, timeout_s=None, checkpoint=None,
@@ -144,46 +233,14 @@ def embed(texts, model=None, *, dimensions=None, max_batch=None, timeout_s=None,
     _n = max(1, int(max_batch or _EMBED_MAX_BATCH))
     from ... import model_catalog as _mc
     _ceiling = _mc.embed_batch_ceiling(raw)                        # provider-enforced cap from the catalog SSOT (None if uncurated)
-    _input_limits = embedding_input_limits(raw)
-    _input_token_limit = _input_limits["token_limit"]
     # Clamp to the provider's recorded request limit before building any chunk.
     _n = min(_n, _ceiling) if _ceiling else _n
-    if checkpoint is None and len(items) > _n:
-        _ck = _hl.sha256(f"{raw}|{len(items)}|{keys[0]}|{keys[-1]}".encode()).hexdigest()[:10]
-        checkpoint = str(_embed_checkpoint_path(f"embed_{raw}_{_ck}.jsonl"))  # durable by default for a multi-request run
-        try:
-            migrate_cold_legacy_embed_checkpoints(keep_path=checkpoint)
-            gc_embed_checkpoints(apply=True, keep_path=checkpoint, include_legacy_top_level=False)  # BOUND the marked
-        except Exception:                                             # OWN temp files (unlike codex's, which is why that
-            pass                                                      # gc is opt-in). A gc failure never breaks the run.
     owner = {"provider": prov, "model": raw, "dimensions": dimensions}
-    if checkpoint:
-        from pathlib import Path
-        original_checkpoint = Path(checkpoint)
-        if original_checkpoint.exists():
-            with original_checkpoint.open() as existing:
-                rows = [_json.loads(line) for line in existing if line.strip()]
-            if any(row.get("owner") != owner for row in rows):
-                identity = _hl.sha256(_json.dumps(owner, sort_keys=True).encode()).hexdigest()
-                checkpoint = original_checkpoint.with_name(
-                    f"{original_checkpoint.stem}.{identity}{original_checkpoint.suffix}")
-                base["checkpoint_notice"] = (
-                    f"Checkpoint {original_checkpoint} belongs to another model or dimensions; left untouched. "
-                    f"Starting {checkpoint}. Stored vectors must be made again with the new model.")
+    try:
+        checkpoint, done = _prepare_embedding_checkpoint(checkpoint, owner, keys, _n, base)
+    except ValueError as error:
+        return {**base, "error": str(error)}
     base["checkpoint"] = str(checkpoint) if checkpoint else None
-    done = {}                                                          # sha(text) -> vector, seeded from the checkpoint
-    if checkpoint:
-        try:
-            with open(checkpoint) as fh:
-                for line in fh:
-                    line = line.strip()
-                    if line:
-                        row = _json.loads(line)
-                        if row.get("owner") != owner:
-                            return {**base, "error": "checkpoint ownership does not match the requested model"}
-                        done[row["k"]] = row["v"]
-        except FileNotFoundError:
-            pass
     _extra = {"dimensions": dimensions} if dimensions else {}
     _stop = _gp.resolve_deliberate_stop_types()
     try:
@@ -197,17 +254,10 @@ def embed(texts, model=None, *, dimensions=None, max_batch=None, timeout_s=None,
         if k in done:
             continue
         _token_count = _provider_tokens.count_exact_model_text_tokens(items[i], provider=prov, model=raw)
-        if _input_token_limit is not None and _token_count is not None and _token_count > _input_token_limit:
-            failed.append({"i": i, "reason":
-                           f"input {_token_count} tokens > {_input_token_limit} token limit — split it"})
+        violation = embedding_input_limit_violation(raw, _token_count, len(items[i]))
+        if violation:
+            failed.append({"i": i, "reason": violation})
             continue
-        if _input_token_limit is not None and _token_count is None:
-            _fallback_char_limit = _input_limits["char_limit"]
-            if len(items[i]) > _fallback_char_limit:
-                failed.append({"i": i, "reason":
-                               f"input {len(items[i])} chars > {_fallback_char_limit} conservative character "
-                               "limit — split it"})
-                continue
         todo.append(i)
     missing_model_error = None
     def _embed_one(grp):
@@ -324,31 +374,13 @@ def gc_embed_checkpoints(max_age_days=None, max_total_gb=None, apply=False, keep
     cutoff = time.time() - max(0.0, float(max_age_days)) * 86400.0
     cold, warm = [], []                                   # (mtime, size, path) — cold = past the age bound
     scan_dirs = (checkpoint_dir, config.HOME) if include_legacy_top_level else (checkpoint_dir,)
-    for scan_dir in scan_dirs:
-        try:
-            names = _os.listdir(str(scan_dir))
-        except FileNotFoundError:
+    for p, st in _scan_realtime_embedding_checkpoints(scan_dirs, out):
+        if keep and _os.path.abspath(p) == keep:
             continue
-        except OSError as e:                              # a real scan failure is surfaced, not a false 'empty, clean'
-            out["error"] = f"{type(e).__name__}: {str(e)[:80]}"
-            return out
-        for name in names:
-            # FORMAT match on spendguard's own naming, not a judgement: embed_<model>_<hash>.jsonl, excluding the
-            # embed_batch_ envelopes (a submitted batch still needs those to collect).
-            if not (name.startswith("embed_") and name.endswith(".jsonl")) or name.startswith("embed_batch_"):
-                continue
-            p = _os.path.join(str(scan_dir), name)
-            try:
-                if not _os.path.isfile(p):
-                    continue
-                st = _os.stat(p)
-            except OSError:
-                out["skipped"] += 1                       # could not stat → COUNTED, never silently ignored
-                continue
-            if keep and _os.path.abspath(p) == keep:
-                continue                                  # the in-flight run's own checkpoint — both bounds skip it
-            out["examined"] += 1
-            (cold if st.st_mtime < cutoff else warm).append((st.st_mtime, int(st.st_size), p))
+        out["examined"] += 1
+        (cold if st.st_mtime < cutoff else warm).append((st.st_mtime, int(st.st_size), p))
+    if out["error"]:
+        return out
     doomed = list(cold)
     out["stale"] = len(cold)
     warm.sort()                                           # oldest first — the size bound evicts the coldest survivors

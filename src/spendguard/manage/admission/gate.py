@@ -1193,11 +1193,7 @@ _rt_record = _admission_accessors.resolve__rt_record
 def _rt_precheck(provider, model, in_tok, est_out):
     try:
         # pass provider: a bare model id hosted by several vendors prices to the WRONG vendor without it (pricing._vendor_qualified)
-        try:
-            est = pricing.realtime_cost(model, in_tok, est_out, provider=provider) if model else 0.0
-            basis = None
-        except pricing.PriceUnknownError:
-            est, basis = pricing.estimated_model_token_cost(model, provider, in_tok, est_out)
+        est, basis = pricing.estimated_model_token_cost(model, provider=provider, in_tok=in_tok, out_tok=est_out) if model else (0.0, None)
         if basis:
             _gate_warn_once(f"[spend_gate] {model}: {basis}")
         _rt_precheck_usd(provider, model, est)
@@ -1246,7 +1242,7 @@ def _rt_precheck_usd(provider, model, est):
     budget = _rt_budget()
     if projected <= budget or _allow() or _rt_bypass:
         return
-    msg = (f"[spend_gate] REAL-TIME budget: spent ${spent:.2f} + next ~${est:.2f} would exceed "
+    msg = (f"[spend_gate] REAL-TIME budget: spent ${spent:.2f} + next estimated ~${est:.2f} would exceed "
            f"${budget:.0f}/process (GATE_RT_BUDGET).")
     if admission_prompt_is_interactive():
         try:

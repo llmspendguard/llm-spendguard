@@ -569,7 +569,7 @@ def price(model: str, provider: str = None, *, as_of=None) -> dict:
 
 
 def price_or_estimated_bound(model, provider, *, kind="text"):
-    """Return a known rate or a same-kind current-vendor estimate.
+    """Return a known rate or a current same-kind vendor/catalogue estimate.
 
     Uncatalogued names use the caller's declared kind (chat/text by default); a recorded
     kind always wins. This keeps future chat names estimable without borrowing embedding prices.
@@ -581,31 +581,10 @@ def price_or_estimated_bound(model, provider, *, kind="text"):
     except KeyError:
         pass
     from . import model_catalog
-    record = model_catalog.model_record(model) or {}
-    provider = provider or record.get("provider")
-    kind = (record.get("availability") or {}).get("kind") or (record.get("capabilities") or {}).get("mode") or kind
-    kind = "text" if kind == "chat" else kind
-    cards = []
-    for identifier, candidate in model_catalog.all_records(offered_only=True).items():
-        fact = candidate.get("availability") or {}
-        candidate_kind = fact.get("kind") or (candidate.get("capabilities") or {}).get("mode")
-        candidate_kind = "text" if candidate_kind == "chat" else candidate_kind
-        if ((provider is not None and candidate.get("provider") != provider) or
-                candidate_kind != kind or fact.get("state", "current") != "current"):
-            continue
-        card = PRICING.get(identifier)
-        if card:
-            cards.append(card)
-    candidates = [card for card in cards if card.get("in_") is not None and card.get("out") is not None]
-    if candidates:
-        fields = ("in_", "out", "cached_in", "cache_write", "cache_write_1h", "cache_write_12h")
-        bound = {field: max((card.get(field) or 0 for card in candidates), default=0) for field in fields}
-        bound["batch_in"] = max((card.get("batch_in") or card["in_"] for card in candidates), default=0)
-        bound["batch_out"] = max((card.get("batch_out") or card["out"] for card in candidates), default=0)
-        bound["provider"] = provider
-        return bound, (f"estimated price from highest current {provider} {kind} catalog and synced prices per-token rates; "
-                       "add a sourced price fact through model catalog authoring or sync")
-    raise PriceUnknownError(f"no catalog or synced prices available to estimate {model!r}")
+    card, basis = model_catalog.current_kind_catalog_price_bound(model, provider, PRICING, kind=kind)
+    if card is None:
+        raise PriceUnknownError(f"no catalog or synced prices available to estimate {model!r}")
+    return card, basis
 
 
 def batch_job_price_card(model, provider, in_tok, out_tok):
@@ -627,7 +606,25 @@ def batch_job_price_card(model, provider, in_tok, out_tok):
 
 
 def estimated_model_token_cost(model, provider, in_tok, out_tok, *, batch=False):
-    """Price a proposed call with a known card or conservative catalog rates, retaining its basis."""
+    """Price a proposed call and return ``(amount, estimate_basis)``.
+
+    A published realtime price keeps the existing realtime cost path, including its
+    prompt-tier accounting. Missing realtime prices use price_or_estimated_bound.
+    Batch requests use batch_job_price_card so a missing batch discount is also
+    labelled, even when the model's ordinary input and output prices are known.
+
+    A missing published price therefore still produces an amount for cap checks.
+    The basis is None only for a fully published rate. Callers retain a nonempty
+    basis in their result and audit records, alongside the amount used for admission.
+    All amounts use price_card_token_cost's token formula and currency units.
+    """
+    if not batch:
+        try:
+            known = realtime_cost(model, in_tok, out_tok, provider=provider)
+            if known is not None:
+                return known, None
+        except KeyError:
+            pass
     card, basis = (batch_job_price_card(model, provider, in_tok, out_tok) if batch else
                    price_or_estimated_bound(model, provider))
     return price_card_token_cost(card, in_tok, out_tok, 0, batch, model=model), basis

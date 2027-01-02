@@ -1805,6 +1805,18 @@ def reasoning(model_id):
     return (behavior or {}).get("reasoning")
 
 
+def reasoning_profile_defaults(model_id):
+    """Translate declared effort support into the request-profile field names.
+
+    Missing facts stay absent so requests retain the provider's existing validation
+    path. Stored per-model learnings are applied by the profile owner afterwards.
+    """
+    declared = reasoning(model_id) or {}
+    return {applied: declared[authored] for authored, applied in
+            (("effort_ok", "reasoning_effort_ok"), ("reasoning_floor", "reasoning_floor"))
+            if declared.get(authored) is not None}
+
+
 def provider_of(model_id):
     """The vendor that publishes/serves a model per the catalog, or None when not curated."""
     rec = model_record(model_id)
@@ -1962,6 +1974,77 @@ def as_price_table():
             row["_source"] = src
         out.setdefault(prov, {})[rec.get("metered_id") or rid] = row
     return out
+
+
+def _current_kind_price_cards(kind, price_table):
+    """Select sourced current cards of the declared kind, retaining vendor identity.
+
+    Availability is an explicit catalogue fact. A missing state does not establish
+    that a card is current, and membership in PRICING alone does not establish it
+    either: price history and test-only rows can remain there after service stops.
+    The catalogue's offered filter first removes stopped models. The current-state
+    check then removes older models that the vendor still offers.
+
+    Kind is taken from availability or the capability mode. Chat and text share
+    the text billing kind; embedding, speech, image, video and live remain separate.
+    Both token rates must be present, including a declared zero output rate for an
+    embedding card. A partially priced card cannot bound an unknown whole request.
+    Vendor identity is retained so the caller can prefer its own vendor's cards
+    before considering the catalogue-wide fallback.
+    """
+    cards = []
+    for identifier, candidate in all_records(offered_only=True).items():
+        fact = candidate.get("availability") or {}
+        declared_kind = fact.get("kind") or (candidate.get("capabilities") or {}).get("mode")
+        declared_kind = "text" if declared_kind == "chat" else declared_kind
+        card = price_table.get(identifier)
+        if (fact.get("state") == "current" and declared_kind == kind and card and
+                card.get("in_") is not None and card.get("out") is not None):
+            cards.append((candidate.get("provider"), card))
+    return cards
+
+
+def _highest_current_token_rates(cards, provider):
+    """Bound each billable token component without assuming a discount.
+
+    Input and output maxima can come from different cards. Applying each maximum
+    bounds a request regardless of its input/output ratio; choosing a card by only
+    one component could understate the other component. The result is a synthetic
+    estimate card and never becomes an authored price fact for the requested model.
+    Batch columns use the normal rate when that card has no published discount.
+    This preserves a usable conservative estimate for batch budgeting as well.
+    """
+    fields = ("in_", "out", "cached_in", "cache_write", "cache_write_1h", "cache_write_12h")
+    bound = {field: max(card.get(field) or 0 for card in cards) for field in fields}
+    bound.update({"batch_in": max(card.get("batch_in") or card["in_"] for card in cards),
+                  "batch_out": max(card.get("batch_out") or card["out"] for card in cards),
+                  "provider": provider})
+    return bound
+
+
+def current_kind_catalog_price_bound(model, provider, price_table, *, kind="text"):
+    """Bound an unknown price using declared current cards, preferring its vendor.
+
+    The layered price table is supplied by the pricing owner; lifecycle and kind
+    remain catalogue facts. Each component includes published long-prompt tiers.
+    The returned synthetic card is an admission estimate, never an authored fact.
+    """
+    record = model_record(model) or {}
+    provider = provider or record.get("provider")
+    kind = (record.get("availability") or {}).get("kind") or (record.get("capabilities") or {}).get("mode") or kind
+    kind = "text" if kind == "chat" else kind
+    cards = _current_kind_price_cards(kind, price_table)
+    candidates = [card for vendor, card in cards if vendor == provider]
+    scope = f"the same vendor ({provider})"
+    if not candidates:
+        candidates = [card for _, card in cards]
+        scope = "the whole catalogue"
+    if not candidates:
+        return None, None
+    tiers = [tier for card in candidates for tier in (card, {**card, **(card.get("long_prompt") or {}).get("rates", {})})]
+    return _highest_current_token_rates(tiers, provider), (
+        f"estimated price from highest current {kind} per-token rates in {scope}; "
+        "add a sourced price fact through model catalog authoring or sync")
 
 
 def _validate_catalog_price_intervals(record_id, intervals):
@@ -2609,3 +2692,65 @@ def catalog_mark_is_newer_than_observation(data, lane, model, observed_at):
         return marked >= observed
     except (AttributeError, TypeError, ValueError):
         return True
+
+
+def normalize_declared_model_effort(level, prof):
+    """Apply a declared effort floor/support fact; unknown support passes through.
+
+    The caller supplies its merged model profile so measured per-model learnings
+    keep their precedence. Only the declared ordinal and capability facts decide.
+    """
+    lv = (level or "").strip().lower()
+    if lv not in ("minimal", "low", "medium", "high"):
+        return level                              # unrecognised → pass through; the caller meant it
+    floor = prof.get("reasoning")
+    if floor is not None:                          # a MANDATORY-floor model (gpt-5.5='none', gpt-5-nano/o-series='minimal')
+        if lv == "minimal" and floor != "?":
+            return floor                          # this model's VERIFIED lowest effort ('none' | 'minimal')
+        return lv                                 # low|medium|high are the API's own universal values
+    # No mandatory floor. A model that nonetheless ACCEPTS reasoning_effort (measured — e.g. Gemini metered) passes
+    # the tier through; a DIRECT call never reaches here (reasoning falsy), so this only ever honors an EXPLICIT tier
+    # and never forces one. 'minimal' maps to the model's measured floor when it has one (Gemini: 'minimal' 400s →
+    # 'none'). A model with neither a floor nor reasoning_effort_ok is a verified NON-reasoning model → drop the param.
+    if prof.get("reasoning_effort_ok"):
+        return (prof.get("reasoning_floor") or lv) if lv == "minimal" else lv
+    if prof.get("reasoning_effort_ok") is False:
+        return None
+    return level                                  # no fact: let the provider's unsupported-setting path decide
+
+
+
+def embedding_input_limit_violation(model, token_count, character_count):
+    """Return a declared embedding-limit violation, or None when input fits.
+
+    Exact token counts take precedence. When the tokenizer is unavailable, only
+    the catalogue's conservative character bound is used; no text is truncated.
+    """
+    limits = embedding_input_limits(model)
+    token_limit = limits["token_limit"]
+    if token_limit is None:
+        return None
+    if token_count is not None:
+        if token_count > token_limit:
+            return f"input {token_count} tokens > {token_limit} token limit — split it"
+    elif character_count > limits["char_limit"]:
+        return f"input {character_count} chars > {limits['char_limit']} conservative character limit — split it"
+    return None
+
+
+def configured_embedding_model_or_fallback(fallback):
+    """The embed model to use when a caller passes none: the DECLARED `advisor.embed_model` (env
+    SPENDGUARD_EMBED_MODEL > config.json advisor.embed_model > the schema default, unset) when it names a model,
+    else the CATALOG's cheapest OpenAI embedding model (model_catalog.embedding_models — the SSOT for "which models
+    embed"). No embedding-model id is hardcoded at a call site; adding/retiring one is a catalog ROW. The bare
+    literal is a fail-safe used ONLY when the catalog curates no OpenAI embedding model, never the normal path."""
+    try:
+        from spendguard.store.configuration import declared_setting_value
+        declared = declared_setting_value("advisor", "embed_model")
+        if declared:
+            return declared
+
+        oai = embedding_models("openai")
+        return oai[0][1] if oai else fallback     # (provider, model_id), cheapest input first
+    except Exception:
+        return fallback

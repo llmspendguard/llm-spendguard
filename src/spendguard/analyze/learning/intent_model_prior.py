@@ -58,6 +58,21 @@ def _ensure_intent_prior_schema(c):
         PRIMARY KEY (intent, catalog_fp))""")
 
 
+def _format_intent_prior_candidate(rid, rec, in_, out):
+    """Describe an eligible candidate using the catalogue's recorded routing facts.
+
+    Lifecycle state accompanies price and capabilities in the ranker's whole input.
+    This lets the prior prefer a current model while retaining an older offered name
+    as an explicit candidate. The formatter makes no judgement about task fitness;
+    the ranker receives the complete candidate lines and makes that decision.
+    """
+    prov = rec.get("provider") or "?"
+    rstyle = (model_catalog.reasoning(rid) or {}).get("style") or "—"
+    cw = model_catalog.context_window(rid)
+    lifecycle = (rec.get("availability") or {}).get("state", "not recorded")
+    return f"{rid} | {prov} | ${float(in_):.2f} | ${float(out):.2f} | {rstyle} | {cw or '—'} | {lifecycle}"
+
+
 def _candidate_lines():
     """The grounded candidate table fed to the ranker — EVERY priced catalog model, WHOLE (never truncated: the ranker
     must see all of its options). Returns (lines, ids, per_m_out) where lines are 'id | provider | $/M-in | $/M-out |
@@ -70,11 +85,7 @@ def _candidate_lines():
         in_, out = price.get("in_"), price.get("out")
         if in_ is None or out is None:
             continue                                               # unpriced → not a candidate (a gap, never a $0 row)
-        prov = rec.get("provider") or "?"
-        rstyle = (model_catalog.reasoning(rid) or {}).get("style") or "—"
-        cw = model_catalog.context_window(rid)
-        lifecycle = (rec.get("availability") or {}).get("state", "not recorded")
-        lines.append(f"{rid} | {prov} | ${float(in_):.2f} | ${float(out):.2f} | {rstyle} | {cw or '—'} | {lifecycle}")
+        lines.append(_format_intent_prior_candidate(rid, rec, in_, out))
         ids.add(rid)
         per_m_out[rid] = float(out)
     return lines, ids, per_m_out

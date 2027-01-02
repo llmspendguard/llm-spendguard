@@ -37,6 +37,9 @@ SUCCESSOR_DOOR_OMITTED_LIST = ["gpt-6.2-sol"]
 SUCCESSOR_DOOR_SPEECH = ("openai:whisper-1", "xai:grok-voice-2.0")
 SUCCESSOR_DOOR_REFUSAL_DEADLINE_S = 1
 SUCCESSOR_DOOR_RETRY_AFTER_S = 60
+SUCCESSOR_DOOR_UNKNOWN_VENDOR = "successor-door-vendor"
+SUCCESSOR_DOOR_UNKNOWN_MODEL = "successor-door-unpriced"
+SUCCESSOR_DOOR_CAP_MARGIN = 2
 
 
 class SuccessorDoorRejection(Exception):
@@ -311,11 +314,13 @@ def test_successor_delegate_unknown_price_estimates_instead_of_blocking():
         result = delegate_router.delegate_task(SUCCESSOR_DOOR_PROMPT, provider=SUCCESSOR_DOOR_PLAN, execute=False)
         assert not result.get("error"), result
         assert "estimated" in json.dumps(result).lower(), result
-        with patch.object(pricing, "PRICING", {}):
+        other_vendor_cards = {name: card for name, card in pricing.PRICING.items()
+                              if card.get("provider") != "openai"}
+        with patch.object(pricing, "PRICING", other_vendor_cards):
             unpriced = delegate_router.delegate_task(SUCCESSOR_DOOR_PROMPT, provider=SUCCESSOR_DOOR_PLAN, execute=False)
         assert unpriced["status"] == "estimate", unpriced
-        assert unpriced["estimate"]["est_value_usd"] is None, unpriced
-        assert "not known" in unpriced["estimate"]["price_basis"], unpriced
+        assert unpriced["estimate"]["est_value_usd"] > 0, unpriced
+        assert "whole catalogue" in unpriced["estimate"]["price_basis"], unpriced
     from spendguard.interface.crossllm import ask
     transport = SuccessorDoorTransport()
     with successor_door_offline(transport), patch.object(pricing, "price", side_effect=successor_door_unknown_price):
@@ -325,12 +330,41 @@ def test_successor_delegate_unknown_price_estimates_instead_of_blocking():
         assert "estimated" in json.dumps(result.as_dict().get("estimate_basis")), result.as_dict()
 
 
+def test_successor_unknown_vendor_estimate_obeys_the_real_ask_budget():
+    from spendguard.interface.crossllm import ask, BudgetRefused
+    transport = SuccessorDoorTransport()
+    vendor_spec = {**adapters.PROVIDERS["openai"], "prefixes": [SUCCESSOR_DOOR_UNKNOWN_MODEL]}
+    vendor = f"{SUCCESSOR_DOOR_UNKNOWN_VENDOR}:{SUCCESSOR_DOOR_UNKNOWN_MODEL}"
+    with successor_door_offline(transport), patch.dict(adapters.PROVIDERS,
+            {SUCCESSOR_DOOR_UNKNOWN_VENDOR: vendor_spec}):
+        uncapped = ask(SUCCESSOR_DOOR_PROMPT, vendors=[vendor], purpose=SUCCESSOR_DOOR_INTENT).as_dict()
+        amount = uncapped["estimate"]
+        assert amount > 0 and "whole catalogue" in uncapped["estimate_basis"][SUCCESSOR_DOOR_UNKNOWN_VENDOR], uncapped
+        transport.sent.clear()
+        try:
+            ask(SUCCESSOR_DOOR_PROMPT, vendors=[vendor], purpose=SUCCESSOR_DOOR_INTENT,
+                budget_usd=amount / SUCCESSOR_DOOR_CAP_MARGIN)
+        except BudgetRefused as error:
+            assert error.estimate > error.budget and not error.unpriced and "estimated" in str(error), error
+        else:
+            raise AssertionError("unknown vendor exceeded the ask budget")
+        assert not transport.sent, transport.sent
+        result = ask(SUCCESSOR_DOOR_PROMPT, vendors=[vendor], purpose=SUCCESSOR_DOOR_INTENT,
+                     budget_usd=amount * SUCCESSOR_DOOR_CAP_MARGIN)
+        record = result.as_dict()
+        assert result.complete and transport.sent, record
+        assert record["estimate"] > 0, record
+        assert "estimated" in record["estimate_basis"][SUCCESSOR_DOOR_UNKNOWN_VENDOR], record
+        assert "whole catalogue" in record["estimate_basis"][SUCCESSOR_DOOR_UNKNOWN_VENDOR], record
+
+
 if __name__ == "__main__":
     from spendguard.manage.admission import gate
     gate.install(register_interpreter=False)
     spendguard.require()
     failures = []
     for successor_door_test in (
+            test_successor_unknown_vendor_estimate_obeys_the_real_ask_budget,
             test_successor_pinned_and_cli_ask_use_the_replacement,
             test_successor_typed_missing_retries_once_even_when_pinned_and_remembers,
             test_successor_failed_schema_keeps_notice_and_effort_is_observable,

@@ -2047,6 +2047,18 @@ def _est_call_tokens(prompt, system, out_tokens, model=None, intent=None):
 ANTHROPIC_VISION_READ_TIMEOUT_FLOOR_S = 60.0
 
 
+def _canonical_chat_dispatch_spelling(model):
+    """Preserve declared lane spellings while canonicalizing API dispatch ids."""
+    from ... import models as send_model_catalog
+    from ...store.reference_data import model_catalog as send_spelling_catalog
+    record = send_spelling_catalog.model_record(model) or {}
+    canonical = send_spelling_catalog.dispatch_model_id(record, send_model_catalog.canonical_model_id(model))
+    bare = model.split(":", 1)[-1]
+    if canonical == model or any(bare in spellings for spellings in (record.get("lane_spellings") or {}).values()):
+        return model
+    return model.split(":", 1)[0] + ":" + canonical if ":" in model else canonical
+
+
 def _call_once(model, prompt, max_tokens=None, system=None, reasoning=None, schema=None, timeout_s=None,
                _skip_lane=False, no_metered_fallback=False, images=None, _no_sub=False, _internal_pin=False,
                temperature=None, top_p=None, seed=None, _recovery_proof=None, intent=None,
@@ -2065,16 +2077,7 @@ def _call_once(model, prompt, max_tokens=None, system=None, reasoning=None, sche
             "_call_once needs an explicit max_tokens. It is the raw path — the measured budget lives in "
             "call()/_call_guarded, so use those unless you have deliberately chosen a number. A default "
             "here is how a cap nobody picked ends up truncating a real answer.")
-    from ... import models as send_model_catalog
-    from ...store.reference_data import model_catalog as send_spelling_catalog
-    canonical_send_id = send_model_catalog.canonical_model_id(model)
-    send_spelling_record = send_spelling_catalog.model_record(model) or {}
-    canonical_send_id, send_bare_spelling = send_spelling_catalog.dispatch_model_id(send_spelling_record, canonical_send_id), model.split(":", 1)[-1]
-    send_is_lane_spelling = any(
-        send_bare_spelling in spellings
-        for spellings in (send_spelling_record.get("lane_spellings") or {}).values())
-    if canonical_send_id != model and not send_is_lane_spelling:
-        model = (model.split(":", 1)[0] + ":" + canonical_send_id) if ":" in model else canonical_send_id
+    model = _canonical_chat_dispatch_spelling(model)
     prov = provider_for(model)
     raw = model.split(":", 1)[1] if ":" in model else model
     from .schema import unserved_endpoint_reason
@@ -3556,6 +3559,7 @@ def _call_once(model, prompt, max_tokens=None, system=None, reasoning=None, sche
                 if _lg.resolve_is_deliberate_stop(_le):         # a propagated spend refusal / deadline is NEVER swallowed
                     raise
                 # else best-effort: a transient learn failure never turns the 429 result into a crash
+        from ... import models as send_model_catalog
         # TRANSPARENT TO THE CONSUMER: this is the metered API path (a lane miss/error is returned earlier with
         # executor=<lane>), so say `executor="api"` — a caller can now tell lane-vs-API from the result alone.
         # `cause` surfaces the real reason behind a generic wrapper (e.g. 'Connection error.' ← 'ConnectTimeout').
